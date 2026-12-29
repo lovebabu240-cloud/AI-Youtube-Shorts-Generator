@@ -286,5 +286,20 @@ class ReliabilityRegressionTests(unittest.TestCase):
             self.assertTrue(report["metric_errors"])
 
 
+    def test_direct_publisher_ledger_lock_serializes_processes(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            ledger_path = Path(temp_dir) / "upload_ledger.json"
+            lock_path = Path(temp_dir) / "upload_ledger.json.lock"
+            with patch.object(publisher, "UPLOAD_LEDGER_PATH", str(ledger_path)), patch.object(
+                publisher, "UPLOAD_LOCK_PATH", str(lock_path)
+            ):
+                self.assertTrue(publisher._acquire_upload_ledger_lock())
+                self.assertFalse(publisher._acquire_upload_ledger_lock())
+                publisher._release_upload_ledger_lock()
+                self.assertFalse(lock_path.exists())
+                self.assertTrue(publisher._acquire_upload_ledger_lock())
+                publisher._release_upload_ledger_lock()
+
+
 if __name__ == "__main__":
     unittest.main()
