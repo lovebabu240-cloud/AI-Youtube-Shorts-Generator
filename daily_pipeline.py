@@ -214,6 +214,32 @@ def _record_published(state: AutomationState, before_history_count: int) -> int:
 
 
 def _write_health_report(status: str, state: AutomationState, **extra: Any) -> None:
+    run_id = os.getenv("GITHUB_RUN_ID") or ""
+    phase_history = []
+    if run_id and os.path.exists(HEALTH_FILE):
+        try:
+            with open(HEALTH_FILE, "r", encoding="utf-8") as handle:
+                previous = json.load(handle)
+            if isinstance(previous, dict) and previous.get("run_id") == run_id:
+                stored_history = previous.get("phase_history")
+                if isinstance(stored_history, list):
+                    phase_history = stored_history[-19:]
+                previous_status = previous.get("phase_status") or previous.get("status")
+                if previous_status:
+                    phase_history.append({
+                        "timestamp": previous.get("timestamp"),
+                        "status": previous_status,
+                        "check_type": previous.get("check_type"),
+                        "exit_code": previous.get(
+                            "exit_code",
+                            previous.get("generation_exit_code", previous.get("upload_exit_code")),
+                        ),
+                        "error": previous.get("error"),
+                    })
+        except Exception:
+            # A damaged old report must not prevent a new health report being written.
+            phase_history = []
+
     metric_errors = []
     try:
         pending_videos = _pending_video_count()
@@ -233,9 +259,29 @@ def _write_health_report(status: str, state: AutomationState, **extra: Any) -> N
     if uncertain_uploads < 0 and not any(item.startswith("uncertain_uploads:") for item in metric_errors):
         metric_errors.append("uncertain_uploads: unreadable or invalid")
 
+    failure_statuses = {
+        "fatal_error",
+        "generation_error",
+        "partial_failure",
+        "generate_only_partial_failure",
+        "generate_only_degraded",
+    }
+    previous_phase_failed = any(
+        isinstance(item, dict) and item.get("status") in failure_statuses
+        for item in phase_history
+    )
+    overall_status = (
+        "partial_failure"
+        if status in failure_statuses or previous_phase_failed
+        else status
+    )
+
     report = {
         "timestamp": datetime.now().isoformat(timespec="seconds"),
-        "status": status,
+        "status": overall_status,
+        "phase_status": status,
+        "run_id": run_id or None,
+        "phase_history": phase_history,
         "state": state.summarize(),
         "pending_videos": pending_videos,
         "quality_blocked_videos": len(_list_blocked_videos()),
