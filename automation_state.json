@@ -1,0 +1,14 @@
+{
+  "timezone": "Asia/Kolkata",
+  "cycle_mode": "daily",
+  "cycle_key": "",
+  "target_videos": 1,
+  "max_videos": 3,
+  "max_generation_attempts": 3,
+  "generated_attempts_today": 0,
+  "published_today": 0,
+  "last_run_at": "",
+  "last_generation_at": "",
+  "last_publish_at": "",
+  "notes": ""
+}
