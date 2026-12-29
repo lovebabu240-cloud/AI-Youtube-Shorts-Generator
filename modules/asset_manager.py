@@ -215,6 +215,10 @@ class AssetManager:
                 print(f"      ❌ Could not remove invalid cached video {filename}: {exc}")
                 return None
 
+        # A valid cache is usable even when Pexels search is temporarily offline.
+        if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+            return None
+
         for attempt in range(MAX_DOWNLOAD_RETRIES):
             try:
                 with requests.get(url, stream=True, timeout=15) as r:
@@ -274,11 +278,12 @@ class AssetManager:
             # 2. Search & Download Clip A. Query-keyed names prevent one topic
             # from reusing another topic's scene-number cache.
             url_a = self.search_video(query_a)
-            path_a = self.download_video(url_a, f"scene_{scene_id}_{key_a}_a.mp4") if url_a else None
+            path_a = self.download_video(url_a, f"scene_{scene_id}_{key_a}_a.mp4")
 
-            # 3. Search & Download Clip B
+            # 3. Search & Download Clip B. download_video checks cache first,
+            # so it can still return an intact clip when the API has no URL.
             url_b = self.search_video(query_b)
-            path_b = self.download_video(url_b, f"scene_{scene_id}_{key_b}_b.mp4") if url_b else None
+            path_b = self.download_video(url_b, f"scene_{scene_id}_{key_b}_b.mp4")
 
             # 4. Fallback Logic (Self-Healing)
             if not path_a and path_b:
