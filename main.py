@@ -78,9 +78,11 @@ def preflight(args=None):
     if not shutil.which("ffprobe"):
         problems.append("ffprobe not found on PATH — it ships with ffmpeg.")
 
-    for key in ("GEMINI_API_KEY", "PEXELS_API_KEY"):
-        if not os.getenv(key):
-            problems.append(f"{key} is not set — add it to your .env file.")
+    # These are now soft dependencies because the pipeline has safe fallbacks.
+    if not os.getenv("GEMINI_API_KEY"):
+        print("⚠️ GEMINI_API_KEY is missing — fallback scripts will be used.")
+    if not os.getenv("PEXELS_API_KEY"):
+        print("⚠️ PEXELS_API_KEY is missing — placeholder visuals will be used.")
 
     avatar = os.path.join(os.getcwd(), "assets", "avatar", "avatars.mp4")
     if not os.path.exists(avatar):
@@ -130,16 +132,20 @@ async def generate_one(args):
         return None
 
     # 3. ASSETS: Get Stock Video
+    assets_map = None
     try:
         asset_manager = AssetManager()
         assets_map = asset_manager.get_videos(script)
     except Exception as e:
         print(f"❌ Asset Error: {e}")
-        return None
+        print("⚠️ Falling back to placeholder visuals.")
+        assets_map = [None] * len(script)
 
-    if not assets_map or not any(assets_map):
-        print("❌ Failed to resolve any usable stock clips.")
-        return None
+    if not assets_map:
+        print("⚠️ No asset map returned. Using placeholder visuals.")
+        assets_map = [None] * len(script)
+    elif not any(assets_map):
+        print("⚠️ No usable stock clips found. Placeholder visuals will be used.")
 
     # 4. COMPOSER: Merge Video + Audio
     try:
