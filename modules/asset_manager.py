@@ -196,6 +196,21 @@ class AssetManager:
             print(f"      ❌ Search exhausted: {last_error}")
         return None
 
+    def _get_cached_video(self, filename):
+        """Return an intact local stock clip without making a Pexels API request."""
+        save_path = os.path.join(self.assets_dir, filename)
+        if not os.path.exists(save_path):
+            return None
+        if self._is_usable_video_file(save_path):
+            return save_path
+
+        print(f"      ⚠️ Cached video {filename} is invalid. Re-downloading.")
+        try:
+            os.remove(save_path)
+        except OSError as exc:
+            print(f"      ❌ Could not remove invalid cached video {filename}: {exc}")
+        return None
+
     def download_video(self, url, filename):
         """
         Downloads the video content to a local file.
@@ -204,16 +219,9 @@ class AssetManager:
         save_path = os.path.join(self.assets_dir, filename)
         temp_path = f"{save_path}.part"
 
-        # Reuse only intact cached videos; discard truncated/corrupt downloads.
-        if os.path.exists(save_path):
-            if self._is_usable_video_file(save_path):
-                return save_path
-            print(f"      ⚠️ Cached video {filename} is invalid. Re-downloading.")
-            try:
-                os.remove(save_path)
-            except OSError as exc:
-                print(f"      ❌ Could not remove invalid cached video {filename}: {exc}")
-                return None
+        cached_path = self._get_cached_video(filename)
+        if cached_path:
+            return cached_path
 
         # A valid cache is usable even when Pexels search is temporarily offline.
         if not isinstance(url, str) or not url.startswith(("http://", "https://")):
@@ -275,15 +283,20 @@ class AssetManager:
             key_a = hashlib.sha256(query_a.casefold().encode("utf-8")).hexdigest()[:12]
             key_b = hashlib.sha256(query_b.casefold().encode("utf-8")).hexdigest()[:12]
 
-            # 2. Search & Download Clip A. Query-keyed names prevent one topic
-            # from reusing another topic's scene-number cache.
-            url_a = self.search_video(query_a)
-            path_a = self.download_video(url_a, f"scene_{scene_id}_{key_a}_a.mp4")
+            # 2. Reuse cached Clip A before contacting Pexels. Query-keyed names
+            # prevent one topic from reusing another topic's scene-number cache.
+            filename_a = f"scene_{scene_id}_{key_a}_a.mp4"
+            path_a = self._get_cached_video(filename_a)
+            if not path_a:
+                url_a = self.search_video(query_a)
+                path_a = self.download_video(url_a, filename_a)
 
-            # 3. Search & Download Clip B. download_video checks cache first,
-            # so it can still return an intact clip when the API has no URL.
-            url_b = self.search_video(query_b)
-            path_b = self.download_video(url_b, f"scene_{scene_id}_{key_b}_b.mp4")
+            # 3. Reuse cached Clip B before contacting Pexels as well.
+            filename_b = f"scene_{scene_id}_{key_b}_b.mp4"
+            path_b = self._get_cached_video(filename_b)
+            if not path_b:
+                url_b = self.search_video(query_b)
+                path_b = self.download_video(url_b, filename_b)
 
             # 4. Fallback Logic (Self-Healing)
             if not path_a and path_b:
