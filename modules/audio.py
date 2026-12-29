@@ -49,6 +49,16 @@ class AudioEngine:
         Generates MP3 with retry logic to handle connection drops.
         """
         output_path = os.path.join(self.output_dir, output_filename)
+        temp_output_path = f"{output_path}.part"
+
+        # A .part file may remain if a previous process was killed mid-synthesis.
+        if os.path.exists(temp_output_path):
+            try:
+                os.remove(temp_output_path)
+            except OSError as exc:
+                raise RuntimeError(
+                    f"Could not remove incomplete TTS temporary file: {temp_output_path}"
+                ) from exc
 
         # The filename is content-addressed by voice and narration; reuse only
         # a previously generated file that still parses as valid MP3 audio.
@@ -72,13 +82,24 @@ class AudioEngine:
                 except (TypeError, ValueError):
                     timeout_seconds = 90.0
 
-                await asyncio.wait_for(
-                    communicate.save(output_path),
-                    timeout=timeout_seconds,
-                )
-                if self.get_audio_duration(output_path) > 0:
-                    return output_path
-                raise ValueError("TTS returned an empty or unreadable audio file")
+                try:
+                    await asyncio.wait_for(
+                        communicate.save(temp_output_path),
+                        timeout=timeout_seconds,
+                    )
+                    if self.get_audio_duration(temp_output_path) > 0:
+                        os.replace(temp_output_path, output_path)
+                        if self.get_audio_duration(output_path) > 0:
+                            return output_path
+                    raise ValueError("TTS returned an empty or unreadable audio file")
+                finally:
+                    # Never leave a partial temporary render to be mistaken for
+                    # a reusable cache entry on the next attempt or process run.
+                    if os.path.exists(temp_output_path):
+                        try:
+                            os.remove(temp_output_path)
+                        except OSError:
+                            pass
 
             except Exception as e:
                 print(f"      ⚠️ Audio Error (Attempt {attempt+1}/{retries}): {e}")
