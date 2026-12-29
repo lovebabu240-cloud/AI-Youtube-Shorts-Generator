@@ -122,7 +122,9 @@ class ReliabilityRegressionTests(unittest.TestCase):
 
             with patch.object(upload_scheduled, "VIDEO_DIR", str(video_dir)), patch.object(
                 upload_scheduled, "HISTORY_FILE", str(history_path)
-            ), patch.object(upload_scheduled, "UNCERTAIN_FILE", str(uncertain_path)):
+            ), patch.object(upload_scheduled, "UNCERTAIN_FILE", str(uncertain_path)), patch.object(
+                upload_scheduled, "_validate_video_file", return_value=None
+            ):
                 self.assertEqual(upload_scheduled.get_pending_videos(), ["normal.mp4"])
 
     def test_corrupt_uncertain_upload_ledger_fails_closed(self):
@@ -542,6 +544,52 @@ class ReliabilityRegressionTests(unittest.TestCase):
             daily_pipeline, "_pending_video_count", return_value=2
         ):
             self.assertEqual(daily_pipeline._available_generation_slots(state), 2)
+
+
+    def test_scheduled_uploader_blocks_invalid_mp4_and_writes_quality_report(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            video_dir = Path(temp_dir)
+            video = video_dir / "damaged.mp4"
+            video.write_bytes(b"not an mp4")
+            history_path = video_dir / "upload_history.json"
+            history_path.write_text("[]", encoding="utf-8")
+            uncertain_path = video_dir / "upload_uncertain.json"
+            uncertain_path.write_text("[]", encoding="utf-8")
+
+            with patch.object(upload_scheduled, "VIDEO_DIR", str(video_dir)), patch.object(
+                upload_scheduled, "HISTORY_FILE", str(history_path)
+            ), patch.object(upload_scheduled, "UNCERTAIN_FILE", str(uncertain_path)), patch.object(
+                upload_scheduled, "_validate_video_file", side_effect=ValueError("invalid container")
+            ):
+                self.assertEqual(upload_scheduled.get_pending_videos(), [])
+
+            quality = json.loads(Path(str(video) + ".quality.json").read_text(encoding="utf-8"))
+            self.assertEqual(quality["status"], "blocked_invalid_media")
+
+    def test_scheduled_uploader_releases_invalid_media_block_after_repair(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            video_dir = Path(temp_dir)
+            video = video_dir / "repaired.mp4"
+            video.write_bytes(b"valid mp4 placeholder for mocked probe")
+            Path(str(video) + ".quality.json").write_text(
+                json.dumps({"status": "blocked_invalid_media", "reason": "old probe failure"}),
+                encoding="utf-8",
+            )
+            history_path = video_dir / "upload_history.json"
+            history_path.write_text("[]", encoding="utf-8")
+            uncertain_path = video_dir / "upload_uncertain.json"
+            uncertain_path.write_text("[]", encoding="utf-8")
+
+            with patch.object(upload_scheduled, "VIDEO_DIR", str(video_dir)), patch.object(
+                upload_scheduled, "HISTORY_FILE", str(history_path)
+            ), patch.object(upload_scheduled, "UNCERTAIN_FILE", str(uncertain_path)), patch.object(
+                upload_scheduled, "_validate_video_file", return_value=None
+            ):
+                self.assertEqual(upload_scheduled.get_pending_videos(), ["repaired.mp4"])
+
+            quality = json.loads(Path(str(video) + ".quality.json").read_text(encoding="utf-8"))
+            self.assertEqual(quality["status"], "passed")
+            self.assertNotIn("reason", quality)
 
 
 if __name__ == "__main__":
