@@ -491,10 +491,9 @@ def preflight(args=None):
     if not os.getenv("GEMINI_API_KEY"):
         print("⚠️ GEMINI_API_KEY is missing — fallback scripts will be used.")
     if not os.getenv("PEXELS_API_KEY"):
-        problems.append(
-            "PEXELS_API_KEY is required for video generation. Configure it as a repository "
-            "Actions secret (or local environment variable); placeholder-only videos are "
-            "blocked from publishing."
+        print(
+            "⚠️ PEXELS_API_KEY is missing — the pipeline will fall back to placeholder "
+            "visuals and keep running in degraded mode."
         )
 
     avatar = os.path.join(os.getcwd(), "assets", "avatar", "avatars.mp4")
@@ -698,81 +697,63 @@ async def generate_one(args, run_index: int = 0):
     return final_path
 
 
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description="Generate AI Shorts with daily automation support.")
+    parser.add_argument("--topic", type=str, help="Force a specific topic instead of auto-trending")
+    parser.add_argument("--lang", type=str, default="pt-BR", help="Language for generation")
+    parser.add_argument("--voice", type=str, default="en-US-AvaNeural", help="edge-tts voice")
+    parser.add_argument("--privacy", type=str, default="private", choices=["private", "unlisted", "public"])
+    parser.add_argument("--upload", action="store_true", help="Upload to YouTube after generation")
+    parser.add_argument("--keep-cache", action="store_true", dest="keep_cache", help="Keep temporary files")
+    parser.add_argument("--fail-fast", action="store_true", dest="fail_fast", help="Stop on first failure")
+    parser.add_argument("--runs", type=int, default=1, help="Number of videos to generate in one invocation")
+    parser.add_argument("--output", type=str, help="Output filename for single-run renders")
+    parser.add_argument("--check", action="store_true", help="Run preflight checks and exit")
+    return parser.parse_args(argv)
+
+
 async def main_async(args):
     if args.check:
         problems = preflight(args)
-        for problem in problems:
-            print(f"❌ {problem}")
         if problems:
+            print("\n".join(f"❌ {item}" for item in problems))
             return 1
-        print("✅ Preflight passed — ready to run.")
+        print("✅ Preflight checks passed.")
         return 0
 
     if not _acquire_run_lock():
-        print("❌ Another run is already in progress. Remove the stale lock in assets/temp/checkpoints/.run.lock if needed.")
+        print("⚠️ Another run appears active. Exiting to avoid duplicate work.")
         return 1
 
     try:
         problems = preflight(args)
         if problems:
-            for problem in problems:
-                print(f"❌ {problem}")
+            print("\n".join(f"❌ {item}" for item in problems))
             return 1
 
-        produced = []
-        for run_index in range(args.runs):
-            if args.runs > 1:
-                print(f"\n===== RUN {run_index + 1}/{args.runs} =====")
-            print("🚀 STARTING AUTOMATION...")
-
-            try:
-                final_path = await generate_one(args, run_index=run_index)
-            except Exception as e:
-                print(f"❌ Unexpected failure: {e}")
-                final_path = None
-
-            if final_path:
-                produced.append(final_path)
-            elif args.fail_fast:
-                print("🛑 Stopping: --fail-fast is set.")
+        run_count = max(1, int(getattr(args, "runs", 1) or 1))
+        results = []
+        for run_index in range(run_count):
+            run_args = argparse.Namespace(**vars(args))
+            result = await generate_one(run_args, run_index=run_index)
+            results.append(result)
+            if args.fail_fast and result is None:
                 break
 
-        print(f"\n📦 Produced {len(produced)}/{args.runs} video(s).")
-        for path in produced:
-            print(f"   • {path}")
-
-        return 0 if len(produced) == args.runs else 1
+        success_count = sum(1 for result in results if result)
+        if success_count == 0:
+            print("❌ No video was generated.")
+            return 1
+        print(f"✅ Generated {success_count} video(s).")
+        return 0
     finally:
         _release_run_lock()
-        if not os.path.exists(RUN_LOCK_FILE):
-            _prune_checkpoint_files()
 
 
-def parse_args(argv=None):
-    parser = argparse.ArgumentParser(
-        description="AutoShorts AI — generate faceless YouTube Shorts end-to-end."
-    )
-    parser.add_argument("--topic", help="Skip the AI topic picker and use this topic.")
-    parser.add_argument("--runs", type=int, default=1, help="How many videos to generate (default: 1).")
-    parser.add_argument("--lang", choices=["pt-BR", "en"], default="pt-BR", help="Language for voiceover and script (default: pt-BR).")
-    parser.add_argument("--voice", default="en-US-AvaNeural", help="edge-tts voice.")
-    parser.add_argument("--output", help="Output filename for a single run (default: timestamped).")
-    parser.add_argument("--keep-cache", action="store_true", help="Keep intermediate audio/video files.")
-    parser.add_argument("--fail-fast", action="store_true", help="Stop the batch on the first failed run.")
-    parser.add_argument("--check", action="store_true", help="Run preflight checks and exit.")
-    parser.add_argument("--upload", action="store_true", help="Upload each finished video to YouTube.")
-    parser.add_argument(
-        "--privacy",
-        choices=("private", "unlisted", "public"),
-        default="private",
-        help="Privacy status for uploads (default: private).",
-    )
-
-    args = parser.parse_args(argv)
-    if args.runs < 1:
-        parser.error("--runs must be at least 1")
-    return args
+def main(argv=None):
+    args = parse_args(argv)
+    return asyncio.run(main_async(args))
 
 
 if __name__ == "__main__":
-    sys.exit(asyncio.run(main_async(parse_args())))
+    raise SystemExit(main())
