@@ -55,23 +55,49 @@ def _write_json(path: str, payload: Any) -> None:
 
 
 def _load_json_list_len(path: str) -> int:
-    data = _read_json(path)
-    return len(data) if isinstance(data, list) else 0
+    if not os.path.exists(path):
+        return 0
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except Exception:
+        # -1 means the count is unknown because the ledger is damaged.
+        return -1
+    return len(data) if isinstance(data, list) else -1
 
 
 def _load_uploaded_names() -> Set[str]:
-    raw = _read_json(HISTORY_FILE)
-    if not isinstance(raw, list):
+    if not os.path.exists(HISTORY_FILE):
         return set()
 
+    try:
+        with open(HISTORY_FILE, "r", encoding="utf-8") as handle:
+            raw = json.load(handle)
+    except Exception as exc:
+        raise RuntimeError(
+            f"Upload history is unreadable ({HISTORY_FILE}); refusing to assume videos are unpublished."
+        ) from exc
+
+    if not isinstance(raw, list):
+        raise RuntimeError(
+            f"Upload history has an invalid format ({HISTORY_FILE}); refusing to assume videos are unpublished."
+        )
+
     uploaded: Set[str] = set()
-    for entry in raw:
+    for index, entry in enumerate(raw):
         if isinstance(entry, dict):
             name = entry.get("filename")
-            if name:
-                uploaded.add(str(name))
-        elif isinstance(entry, str):
+            if not isinstance(name, str) or not name.strip():
+                raise RuntimeError(
+                    f"Upload history entry {index} is invalid ({HISTORY_FILE}); refusing duplicate uploads."
+                )
+            uploaded.add(name)
+        elif isinstance(entry, str) and entry.strip():
             uploaded.add(entry)
+        else:
+            raise RuntimeError(
+                f"Upload history entry {index} is invalid ({HISTORY_FILE}); refusing duplicate uploads."
+            )
     return uploaded
 
 
@@ -176,19 +202,38 @@ def _record_published(state: AutomationState, before_history_count: int) -> int:
 
 
 def _write_health_report(status: str, state: AutomationState, **extra: Any) -> None:
+    metric_errors = []
+    try:
+        pending_videos = _pending_video_count()
+    except Exception as exc:
+        pending_videos = -1
+        metric_errors.append(f"pending_videos: {exc}")
+
+    history_entries = _load_json_list_len(HISTORY_FILE)
+    if history_entries < 0:
+        metric_errors.append("upload_history: unreadable or invalid")
+
+    try:
+        uncertain_uploads = _uncertain_upload_count()
+    except Exception as exc:
+        uncertain_uploads = -1
+        metric_errors.append(f"uncertain_uploads: {exc}")
+
     report = {
         "timestamp": datetime.now().isoformat(timespec="seconds"),
         "status": status,
         "state": state.summarize(),
-        "pending_videos": _pending_video_count(),
+        "pending_videos": pending_videos,
         "quality_blocked_videos": len(_list_blocked_videos()),
-        "uncertain_uploads": _uncertain_upload_count(),
+        "uncertain_uploads": uncertain_uploads,
         "final_videos": len(_list_final_videos()),
-        "history_entries": _load_json_list_len(HISTORY_FILE),
+        "history_entries": history_entries,
         "ffmpeg": shutil.which("ffmpeg") is not None,
         "ffprobe": shutil.which("ffprobe") is not None,
         **extra,
     }
+    if metric_errors:
+        report["metric_errors"] = metric_errors
     _write_json(HEALTH_FILE, report)
 
 
