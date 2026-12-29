@@ -23,6 +23,10 @@ SCOPES = ['https://www.googleapis.com/auth/youtube.upload']
 TOKEN_URI = "https://oauth2.googleapis.com/token"
 
 
+class UploadOutcomeUncertain(RuntimeError):
+    """The server may have accepted the upload, but the client lacks confirmation."""
+
+
 def _validate_video_file(video_path):
     """Refuse uploads unless ffprobe confirms a valid MP4 with audio and video."""
     if not os.path.isfile(video_path):
@@ -197,7 +201,9 @@ def _resumable_upload(request, video_path):
                 retry += 1
                 if retry > MAX_RETRIES:
                     print(f"   ❌ Máximo de tentativas ({MAX_RETRIES}) alcançado.")
-                    raise
+                    raise UploadOutcomeUncertain(
+                        f"Upload outcome is uncertain after repeated HTTP {status_code} responses."
+                    ) from e
 
                 sleep_time = (2 ** retry) + random.uniform(0, 1)
                 print(f"   ⚠️  Erro do servidor ({status_code}). Tentando novamente em {sleep_time:.1f}s...")
@@ -221,9 +227,10 @@ def _resumable_upload(request, video_path):
                 raise
 
             elif status_code == 404:
-                print("   ⚠️  Sessão de upload expirada. Recriando...")
-                # Recria o upload - o chamador deve tratar isso
-                raise
+                print("   ⚠️  Sessão retomável retornou 404; não será iniciada outra sessão automaticamente.")
+                raise UploadOutcomeUncertain(
+                    "Resumable upload session returned 404; remote completion cannot be confirmed."
+                ) from e
 
             else:
                 print(f"   ❌ Erro HTTP não recuperável ({status_code}): {e}")
@@ -233,7 +240,9 @@ def _resumable_upload(request, video_path):
             retry += 1
             if retry > MAX_RETRIES:
                 print(f"   ❌ Máximo de tentativas alcançado por falha de conexão.")
-                raise
+                raise UploadOutcomeUncertain(
+                    "Network retries exhausted; the server may have received the upload."
+                ) from e
 
             sleep_time = (2 ** retry) + random.uniform(0, 1)
             print(f"   ⚠️  Erro de rede ({type(e).__name__}). Tentando novamente em {sleep_time:.1f}s...")
@@ -313,17 +322,9 @@ def upload_video(youtube, video_path, title, description, tags,
 
     print(f"   🚀 Iniciando upload...")
 
-    try:
-        response = _resumable_upload(request, video_path)
-    except HttpError as e:
-        if e.resp.status == 404:
-            # Sessão expirou, tenta do zero
-            print("   🔄 Recriando sessão de upload...")
-            media = MediaFileUpload(video_path, chunksize=CHUNK_SIZE, resumable=True)
-            request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
-            response = _resumable_upload(request, video_path)
-        else:
-            raise
+    # Never start a fresh upload session after an ambiguous resumable-session
+    # failure; the remote upload may already have completed.
+    response = _resumable_upload(request, video_path)
 
     if response:
         video_id = response.get('id')
