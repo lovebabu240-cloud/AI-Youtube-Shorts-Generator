@@ -41,9 +41,36 @@ def _cycle_key(now: datetime | None = None) -> str:
 
 def _coerce_int(value: Any, default: int) -> int:
     try:
-        return int(value)
+        parsed = int(value)
     except (TypeError, ValueError):
         return default
+    return parsed if parsed >= 0 else default
+
+
+def _coerce_counter(raw: Dict[str, Any], field: str) -> int:
+    value = raw.get(field, 0)
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid automation counter: {field}") from exc
+    if parsed < 0:
+        raise ValueError(f"Automation counter cannot be negative: {field}")
+    return parsed
+
+
+def _validate_cycle_key(cycle_key: str) -> None:
+    if not cycle_key:
+        return
+    try:
+        if DEFAULT_CYCLE_MODE == "monthly":
+            datetime.strptime(cycle_key, "%Y-%m")
+        elif DEFAULT_CYCLE_MODE == "weekly":
+            year_text, week_text = cycle_key.split("-W", 1)
+            datetime.fromisocalendar(int(year_text), int(week_text), 1)
+        else:
+            datetime.strptime(cycle_key, "%Y-%m-%d")
+    except Exception as exc:
+        raise ValueError(f"Invalid automation cycle key: {cycle_key}") from exc
 
 
 @dataclass
@@ -69,17 +96,31 @@ class AutomationState:
                 if not isinstance(raw, dict):
                     raise ValueError("state root must be a JSON object")
 
+                if not isinstance(raw, dict):
+                    raise ValueError("state root must be a JSON object")
+
+                cycle_key = str(raw.get("cycle_key") or "")
+                generated_counter = _coerce_counter(raw, "generated_attempts_today")
+                published_counter = _coerce_counter(raw, "published_today")
+                _validate_cycle_key(cycle_key)
+                if cycle_key and (
+                    "generated_attempts_today" not in raw or "published_today" not in raw
+                ):
+                    raise ValueError("existing cycle is missing required quota counters")
+                if not cycle_key and (generated_counter or published_counter):
+                    raise ValueError("quota counters cannot be trusted without a cycle key")
+
                 state = cls(
                     timezone=str(raw.get("timezone") or DEFAULT_TIMEZONE),
                     cycle_mode=str(raw.get("cycle_mode") or DEFAULT_CYCLE_MODE),
-                    cycle_key=str(raw.get("cycle_key") or ""),
+                    cycle_key=cycle_key,
                     target_videos=_coerce_int(raw.get("target_videos"), DEFAULT_TARGET_VIDEOS),
                     max_videos=_coerce_int(raw.get("max_videos"), DEFAULT_MAX_VIDEOS),
                     max_generation_attempts=_coerce_int(
                         raw.get("max_generation_attempts"), DEFAULT_MAX_GENERATION_ATTEMPTS
                     ),
-                    generated_attempts_today=_coerce_int(raw.get("generated_attempts_today"), 0),
-                    published_today=_coerce_int(raw.get("published_today"), 0),
+                    generated_attempts_today=generated_counter,
+                    published_today=published_counter,
                     last_run_at=str(raw.get("last_run_at") or ""),
                     last_generation_at=str(raw.get("last_generation_at") or ""),
                     last_publish_at=str(raw.get("last_publish_at") or ""),
