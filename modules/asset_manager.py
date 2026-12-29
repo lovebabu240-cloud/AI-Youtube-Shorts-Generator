@@ -76,6 +76,23 @@ class AssetManager:
             print(f"      ⚠️ Could not create fallback placeholder clip: {e}")
             return None
 
+    @staticmethod
+    def _is_usable_video_file(path):
+        """Return True only for non-empty, probeable video files with positive duration."""
+        if not isinstance(path, str) or not os.path.isfile(path):
+            return False
+        try:
+            if os.path.getsize(path) <= 0:
+                return False
+            probe = ffmpeg.probe(path)
+            streams = probe.get("streams") or []
+            duration = float((probe.get("format") or {}).get("duration") or 0)
+            return duration > 0 and any(
+                stream.get("codec_type") == "video" for stream in streams
+            )
+        except Exception:
+            return False
+
     def search_video(self, query, duration_min=4, _depth=0):
         """
         Searches Pexels for a portrait video matching the query.
@@ -173,9 +190,16 @@ class AssetManager:
         save_path = os.path.join(self.assets_dir, filename)
         temp_path = f"{save_path}.part"
 
-        # Caching strategy
+        # Reuse only intact cached videos; discard truncated/corrupt downloads.
         if os.path.exists(save_path):
-            return save_path
+            if self._is_usable_video_file(save_path):
+                return save_path
+            print(f"      ⚠️ Cached video {filename} is invalid. Re-downloading.")
+            try:
+                os.remove(save_path)
+            except OSError as exc:
+                print(f"      ❌ Could not remove invalid cached video {filename}: {exc}")
+                return None
 
         for attempt in range(MAX_DOWNLOAD_RETRIES):
             try:
@@ -186,6 +210,12 @@ class AssetManager:
                             if chunk:
                                 f.write(chunk)
                 os.replace(temp_path, save_path)
+                if not self._is_usable_video_file(save_path):
+                    try:
+                        os.remove(save_path)
+                    except OSError:
+                        pass
+                    raise ValueError(f"Downloaded file {filename} failed video integrity validation.")
                 return save_path
             except Exception as e:
                 print(f"      ❌ Error downloading {filename} (attempt {attempt + 1}/{MAX_DOWNLOAD_RETRIES}): {e}")
