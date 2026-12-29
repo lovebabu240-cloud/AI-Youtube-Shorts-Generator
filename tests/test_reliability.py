@@ -532,5 +532,17 @@ class ReliabilityRegressionTests(unittest.TestCase):
             )
 
 
+    def test_available_generation_slots_reserve_capacity_for_pending_videos(self):
+        state = automation_budget.AutomationState(
+            cycle_key=automation_budget._cycle_key(),
+            max_videos=5,
+            published_today=1,
+        )
+        with patch.object(daily_pipeline, "_available_publish_slots", return_value=4), patch.object(
+            daily_pipeline, "_pending_video_count", return_value=2
+        ):
+            self.assertEqual(daily_pipeline._available_generation_slots(state), 2)
+
+
 if __name__ == "__main__":
     unittest.main()
