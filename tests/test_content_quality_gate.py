@@ -139,6 +139,59 @@ class ContentQualityGateTests(unittest.TestCase):
         self.assertEqual(result["status"], "passed")
         self.assertEqual(result, ContentQualityScorer.score_script(scenes))
 
+    def test_brain_lightweight_optimizer_scores_strong_script_high(self):
+        scenes = [
+            {
+                "id": 1,
+                "text": "How one tiny change can rewrite the whole outcome for everyone involved.",
+                "visual_1": "tiny change concept",
+                "visual_2": "dramatic reveal",
+                "mood": "hook",
+            },
+            {
+                "id": 2,
+                "text": "The system looks normal until the hidden variable starts to matter.",
+                "visual_1": "system diagram",
+                "visual_2": "hidden variable chart",
+                "mood": "context",
+            },
+            {
+                "id": 3,
+                "text": "That is when the results begin to shift in a way few people predict.",
+                "visual_1": "results chart",
+                "visual_2": "prediction arrow",
+                "mood": "turn",
+            },
+            {
+                "id": 4,
+                "text": "The mechanism is subtle, but it keeps pushing the story forward.",
+                "visual_1": "subtle motion graphic",
+                "visual_2": "forward arrow",
+                "mood": "explain",
+            },
+            {
+                "id": 5,
+                "text": "That is why the final outcome feels bigger than the first scene suggested.",
+                "visual_1": "larger outcome visual",
+                "visual_2": "first scene callback",
+                "mood": "reveal",
+            },
+            {
+                "id": 6,
+                "text": "A strong ending keeps the whole idea memorable and clear.",
+                "visual_1": "memorable ending",
+                "visual_2": "clear recap graphic",
+                "mood": "ending",
+            },
+        ]
+
+        content_score = ContentBrain()._score_content(scenes)
+
+        self.assertGreaterEqual(content_score.total, 0.55)
+        self.assertGreaterEqual(content_score.hook, 0.5)
+        self.assertGreaterEqual(content_score.clarity, 1.0)
+        self.assertGreaterEqual(content_score.visual_variety, 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()
