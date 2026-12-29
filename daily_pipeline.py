@@ -120,7 +120,7 @@ def _list_blocked_videos() -> Set[str]:
             # An unreadable quality report must not make a video publishable.
             blocked.add(video)
             continue
-        if isinstance(quality, dict) and quality.get("status") == "blocked_no_real_visuals":
+        if isinstance(quality, dict) and str(quality.get("status") or "").startswith("blocked_"):
             blocked.add(video)
     return blocked
 
@@ -183,7 +183,7 @@ def _pending_video_count() -> int:
                     quality = json.load(handle)
             except Exception:
                 continue
-            if isinstance(quality, dict) and quality.get("status") == "blocked_no_real_visuals":
+            if isinstance(quality, dict) and str(quality.get("status") or "").startswith("blocked_"):
                 continue
         publishable += 1
 
