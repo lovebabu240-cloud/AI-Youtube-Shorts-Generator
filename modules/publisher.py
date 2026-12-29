@@ -1,5 +1,8 @@
+import hashlib
+import json
 import os
 import time
+from datetime import datetime, timezone
 
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
@@ -12,6 +15,38 @@ from googleapiclient.http import MediaFileUpload
 SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
 
 TOKEN_URI = "https://oauth2.googleapis.com/token"
+UPLOAD_LEDGER_PATH = os.path.join(os.getcwd(), "assets", "upload_ledger.json")
+
+
+def _ensure_parent_dir(path: str) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+
+
+def _load_ledger() -> dict:
+    if not os.path.exists(UPLOAD_LEDGER_PATH):
+        return {}
+    try:
+        with open(UPLOAD_LEDGER_PATH, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_ledger(data: dict) -> None:
+    _ensure_parent_dir(UPLOAD_LEDGER_PATH)
+    temp_path = f"{UPLOAD_LEDGER_PATH}.tmp"
+    with open(temp_path, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, ensure_ascii=False, indent=2)
+    os.replace(temp_path, UPLOAD_LEDGER_PATH)
+
+
+def _file_hash(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 class YouTubeUploader:
@@ -64,9 +99,22 @@ class YouTubeUploader:
             print(f"❌ Upload skipped: {video_path} does not exist.")
             return None
 
+        if os.path.getsize(video_path) <= 0:
+            print(f"❌ Upload skipped: {video_path} is empty.")
+            return None
+
         # YouTube truncates past these limits, so trim deliberately instead.
         title = title[:100]
         description = description[:5000]
+
+        file_hash = _file_hash(video_path)
+        ledger = _load_ledger()
+        if file_hash in ledger:
+            existing = ledger[file_hash]
+            url = existing.get("url")
+            if url:
+                print(f"♻️ Skipping duplicate upload for {video_path}. Reusing {url}")
+                return url
 
         body = {
             "snippet": {
@@ -118,5 +166,14 @@ class YouTubeUploader:
             return None
 
         url = f"https://youtube.com/shorts/{video_id}"
+        ledger[file_hash] = {
+            "url": url,
+            "video_id": video_id,
+            "title": title,
+            "uploaded_at": datetime.now(timezone.utc).isoformat(),
+            "video_path": os.path.abspath(video_path),
+        }
+        _save_ledger(ledger)
+
         print(f"✅ Uploaded: {url}")
         return url
