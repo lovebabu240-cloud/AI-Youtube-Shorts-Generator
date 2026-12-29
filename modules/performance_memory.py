@@ -106,6 +106,17 @@ def _metric_score(metrics: Dict[str, Any]) -> float:
     return _bounded(score)
 
 
+def _title_overlap_score(candidate: str, title: str) -> float:
+    candidate_tokens = {token for token in _normalize_topic(candidate).split() if token}
+    title_tokens = {token for token in _normalize_topic(title).split() if token}
+    if not candidate_tokens or not title_tokens:
+        return 0.0
+    overlap = candidate_tokens & title_tokens
+    if not overlap:
+        return 0.0
+    return _bounded(len(overlap) / max(len(candidate_tokens), len(title_tokens)))
+
+
 def record_video_performance(topic: str, **metrics: Any) -> Dict[str, Any]:
     """Persist a post-publish performance signal for a topic."""
 
@@ -183,10 +194,11 @@ def rank_topics(candidates: Sequence[str], recent_topics: Iterable[str] | None =
 
         bucket = data.get(normalized, {})
         history = _topic_performance_score(bucket)
+        title_boost = _title_overlap_score(topic, str(bucket.get("last_title") or ""))
         curiosity = 0.15 if any(word in normalized for word in CURIOUS_WORDS) else 0.0
         novelty = NOVELTY_BONUS if normalized not in recent_keys else -RECENT_PENALTY
         usage_penalty = min(0.1 * int(bucket.get("runs", 0) or 0), 0.25)
-        score = max(0.0, min(1.0, history * 0.6 + curiosity + novelty - usage_penalty))
+        score = max(0.0, min(1.0, history * 0.58 + title_boost * 0.1 + curiosity + novelty - usage_penalty))
         ranked.append(
             {
                 "topic": topic,
