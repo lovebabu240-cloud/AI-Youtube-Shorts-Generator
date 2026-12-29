@@ -1,18 +1,18 @@
 {
-  "timestamp": "2026-12-29T16:44:25",
+  "timestamp": "2026-12-29T18:44:30",
   "status": "upload_preflight_failed",
   "phase_status": "upload_preflight_failed",
-  "run_id": "52566732116",
+  "run_id": "52588701219",
   "phase_history": [
     {
-      "timestamp": "2026-12-29T16:44:24",
+      "timestamp": "2026-12-29T18:44:29",
       "status": "degraded",
       "check_type": "self_check",
       "exit_code": null,
       "error": null
     }
   ],
-  "state": "cycle=2026-12-29 | published=0/3 | generated=3/3 | target=1",
+  "state": "cycle=2026-12-30 | published=0/3 | generated=0/3 | target=1",
   "pending_videos": 0,
   "quality_blocked_videos": 0,
   "uncertain_uploads": 0,
