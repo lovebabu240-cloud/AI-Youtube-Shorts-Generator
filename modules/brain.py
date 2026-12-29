@@ -250,20 +250,20 @@ To keep retention high, we need TWO different stock videos for every single scen
 
 ### OUTPUT FORMAT (Strict JSON):
 [
-    {
+    {{
         "id": 1,
         "text": "In 1995, fourteen wolves were released into Yellowstone Park, and they changed the rivers.",
         "visual_1": "wolves running snow aerial",
         "visual_2": "river flowing forest drone",
         "mood": "intriguing"
-    },
-    {
+    }},
+    {{
         "id": 2,
         "text": "It sounds impossible, but the biology is actually simple math.",
         "visual_1": "person shocked looking at camera",
         "visual_2": "blackboard math equations chalk",
         "mood": "educational"
-    }
+    }}
 ]
 """
 
