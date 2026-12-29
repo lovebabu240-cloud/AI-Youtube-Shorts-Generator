@@ -2,7 +2,8 @@ import os
 import json
 import re
 import time
-from typing import List, Dict
+import random
+from typing import List, Dict, Iterable
 
 from dotenv import load_dotenv
 from google import genai
@@ -12,6 +13,8 @@ load_dotenv()
 DEFAULT_MODEL = "gemini-3.5-flash"
 RETRYABLE_STATUSES = (429, 500, 502, 503, 504)
 MAX_RETRY_WAIT = 90
+TOPIC_MEMORY_FILE = os.path.join(os.getcwd(), "assets", "final", "topic_memory.json")
+RECENT_TOPIC_LIMIT = 12
 
 FALLBACK_TOPICS = [
     "Why humans yawn",
@@ -33,6 +36,54 @@ def _get_client():
 
 def _get_model():
     return os.getenv("GEMINI_MODEL") or DEFAULT_MODEL
+
+
+def _normalize_topic(topic: str) -> str:
+    return re.sub(r"\s+", " ", str(topic or "").strip().lower())
+
+
+def _load_topic_memory() -> List[str]:
+    if not os.path.exists(TOPIC_MEMORY_FILE):
+        return []
+    try:
+        with open(TOPIC_MEMORY_FILE, "r", encoding="utf-8") as handle:
+            raw = json.load(handle)
+        if isinstance(raw, list):
+            return [str(item).strip() for item in raw if str(item).strip()]
+    except Exception:
+        pass
+    return []
+
+
+def _save_topic_memory(topics: Iterable[str]) -> None:
+    os.makedirs(os.path.dirname(TOPIC_MEMORY_FILE), exist_ok=True)
+    unique = []
+    seen = set()
+    for topic in topics:
+        clean = str(topic).strip()
+        if not clean:
+            continue
+        key = _normalize_topic(clean)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(clean)
+    with open(TOPIC_MEMORY_FILE, "w", encoding="utf-8") as handle:
+        json.dump(unique[-RECENT_TOPIC_LIMIT:], handle, ensure_ascii=False, indent=2)
+
+
+def _remember_topic(topic: str) -> None:
+    recent = _load_topic_memory()
+    recent.append(str(topic).strip())
+    _save_topic_memory(recent)
+
+
+def _pick_fallback_topic(recent_topics: Iterable[str]) -> str:
+    recent_keys = {_normalize_topic(topic) for topic in recent_topics}
+    available = [topic for topic in FALLBACK_TOPICS if _normalize_topic(topic) not in recent_keys]
+    if available:
+        return random.choice(available)
+    return random.choice(FALLBACK_TOPICS)
 
 
 def _is_retryable(error):
@@ -70,23 +121,33 @@ class ContentBrain:
         """
         In a full build, this would scrape Google Trends or Twitter.
         For unattended runs, a local fallback topic is used whenever Gemini fails.
+        The chosen topic is remembered so the next runs avoid repeating it.
         """
+        recent_topics = _load_topic_memory()
+        recent_block = "\n".join(f"- {topic}" for topic in recent_topics[-RECENT_TOPIC_LIMIT:]) or "- none"
         prompt = (
             "Give me 1 specific, viral, and engaging topic for a Short Documentary. "
             "It should be a 'Engaging Did you know' fact or a 'Fun/intriguing Engaging News'. "
-            "return ONLY the topic name."
+            "Avoid repeating these recent topics if possible:\n"
+            f"{recent_block}\n"
+            "Return ONLY the topic name."
         )
         try:
             response = _generate(prompt)
             topic = (response.text or "").strip()
             if topic:
-                print(f"🎯 Selected Topic: {topic}")
-                return topic
+                if _normalize_topic(topic) in {_normalize_topic(t) for t in recent_topics}:
+                    print(f"   ⚠️ Gemini repeated a recent topic. Falling back to a fresh topic.")
+                else:
+                    print(f"🎯 Selected Topic: {topic}")
+                    _remember_topic(topic)
+                    return topic
         except Exception as e:
             print(f"   ⚠️ Topic selection failed: {e}. Using fallback topic.")
 
-        topic = FALLBACK_TOPICS[int(time.time()) % len(FALLBACK_TOPICS)]
+        topic = _pick_fallback_topic(recent_topics)
         print(f"🎯 Selected Topic: {topic}")
+        _remember_topic(topic)
         return topic
 
     def generate_script(self, topic, lang="pt-BR"):
