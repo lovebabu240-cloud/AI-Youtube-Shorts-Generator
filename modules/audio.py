@@ -54,7 +54,9 @@ class AudioEngine:
                 # Rate +10% for engagement
                 communicate = edge_tts.Communicate(text, self.voice, rate="+10%")
                 await communicate.save(output_path)
-                return output_path
+                if self.get_audio_duration(output_path) > 0:
+                    return output_path
+                raise ValueError("TTS returned an empty or unreadable audio file")
 
             except Exception as e:
                 print(f"      ⚠️ Audio Error (Attempt {attempt+1}/{retries}): {e}")
@@ -62,7 +64,10 @@ class AudioEngine:
                     await asyncio.sleep(2)  # Wait 2 seconds before retrying
                 else:
                     print("      ⚠️ Falling back to silent audio.")
-                    return self._generate_silent_audio(text, output_filename)
+                    fallback_path = self._generate_silent_audio(text, output_filename)
+                    if self.get_audio_duration(fallback_path) <= 0:
+                        raise RuntimeError("Silent fallback audio failed integrity validation")
+                    return fallback_path
 
     def get_audio_duration(self, file_path):
         try:
@@ -90,8 +95,7 @@ class AudioEngine:
                 # Get Duration
                 duration = self.get_audio_duration(file_path)
                 if duration <= 0:
-                    duration = self._estimate_duration(text)
-                    print(f"   ⚠️ Scene {scene_id}: using estimated duration {duration:.2f}s.")
+                    raise RuntimeError(f"Scene {scene_id} produced invalid audio after fallback")
 
                 # Update Scene Data
                 scene['audio_path'] = file_path
@@ -105,11 +109,8 @@ class AudioEngine:
                 await asyncio.sleep(1)
 
             except Exception as e:
-                print(f"   ⚠️ Scene {scene_id}: audio fallback could not be created ({e}). Using estimate only.")
-                scene['audio_path'] = os.path.join(self.output_dir, filename)
-                scene['duration'] = self._estimate_duration(text)
-                narrated.append(scene)
-                continue
+                print(f"   ❌ Scene {scene_id}: no valid audio could be produced ({e}).")
+                raise RuntimeError(f"Audio generation failed for scene {scene_id}") from e
 
         if len(narrated) < len(script_data):
             print(f"   ⚠️ {len(script_data) - len(narrated)} scene(s) dropped without audio.")
