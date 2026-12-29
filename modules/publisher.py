@@ -18,6 +18,72 @@ SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
 TOKEN_URI = "https://oauth2.googleapis.com/token"
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UPLOAD_LEDGER_PATH = os.path.join(PROJECT_DIR, "assets", "upload_ledger.json")
+UPLOAD_LOCK_PATH = f"{UPLOAD_LEDGER_PATH}.lock"
+UPLOAD_LOCK_STALE_SECONDS = 6 * 60 * 60
+
+
+def _acquire_upload_ledger_lock() -> bool:
+    _ensure_parent_dir(UPLOAD_LOCK_PATH)
+    try:
+        fd = os.open(UPLOAD_LOCK_PATH, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        try:
+            with open(UPLOAD_LOCK_PATH, "r", encoding="utf-8") as handle:
+                owner_pid = int(handle.read().strip())
+            if owner_pid <= 0:
+                raise ValueError("invalid lock PID")
+        except Exception:
+            try:
+                age = time.time() - os.path.getmtime(UPLOAD_LOCK_PATH)
+            except OSError:
+                return False
+            if age < UPLOAD_LOCK_STALE_SECONDS:
+                return False
+            try:
+                os.remove(UPLOAD_LOCK_PATH)
+            except OSError:
+                return False
+            return _acquire_upload_ledger_lock()
+
+        try:
+            os.kill(owner_pid, 0)
+            return False
+        except ProcessLookupError:
+            try:
+                os.remove(UPLOAD_LOCK_PATH)
+            except OSError:
+                return False
+            return _acquire_upload_ledger_lock()
+        except PermissionError:
+            return False
+        except OSError:
+            return False
+
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(str(os.getpid()))
+            handle.flush()
+            os.fsync(handle.fileno())
+    except Exception:
+        try:
+            os.remove(UPLOAD_LOCK_PATH)
+        except OSError:
+            pass
+        return False
+    return True
+
+
+def _release_upload_ledger_lock() -> None:
+    try:
+        if not os.path.exists(UPLOAD_LOCK_PATH):
+            return
+        with open(UPLOAD_LOCK_PATH, "r", encoding="utf-8") as handle:
+            owner_pid = int(handle.read().strip())
+        if owner_pid == os.getpid():
+            os.remove(UPLOAD_LOCK_PATH)
+    except Exception:
+        # Leave an unverified lock in place; stale recovery handles abandoned files.
+        pass
 
 
 def _ensure_parent_dir(path: str) -> None:
@@ -175,6 +241,22 @@ class YouTubeUploader:
 
     def upload(self, video_path, title, description, tags=None, privacy_status="private",
                category_id="27"):
+        if not _acquire_upload_ledger_lock():
+            raise RuntimeError("Another direct YouTube upload is already using the upload ledger.")
+        try:
+            return self._upload_locked(
+                video_path,
+                title,
+                description,
+                tags=tags,
+                privacy_status=privacy_status,
+                category_id=category_id,
+            )
+        finally:
+            _release_upload_ledger_lock()
+
+    def _upload_locked(self, video_path, title, description, tags=None, privacy_status="private",
+                       category_id="27"):
         """
         Uploads video_path and returns the new video's URL.
 
