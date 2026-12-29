@@ -89,19 +89,17 @@ class YouTubeUploader:
     def upload(self, video_path, title, description, tags=None, privacy_status="private",
                category_id="27"):
         """
-        Uploads video_path and returns the new video's URL, or None on failure.
+        Uploads video_path and returns the new video's URL.
 
         privacy_status defaults to 'private' on purpose: an unverified Google
         Cloud project has its uploads forced private anyway, and it gives you a
         chance to review before anything goes live.
         """
         if not os.path.exists(video_path):
-            print(f"❌ Upload skipped: {video_path} does not exist.")
-            return None
+            raise RuntimeError(f"Upload skipped: {video_path} does not exist.")
 
         if os.path.getsize(video_path) <= 0:
-            print(f"❌ Upload skipped: {video_path} is empty.")
-            return None
+            raise RuntimeError(f"Upload skipped: {video_path} is empty.")
 
         # YouTube truncates past these limits, so trim deliberately instead.
         title = title[:100]
@@ -134,8 +132,7 @@ class YouTubeUploader:
         try:
             service = self._service()
         except Exception as e:
-            print(f"❌ YouTube auth failed: {e}")
-            return None
+            raise RuntimeError(f"YouTube auth failed: {e}") from e
 
         media = MediaFileUpload(video_path, chunksize=-1, resumable=True, mimetype="video/mp4")
         request = service.videos().insert(part="snippet,status", body=body, media_body=media)
@@ -154,16 +151,13 @@ class YouTubeUploader:
                     print(f"   ⚠️ Transient upload error ({e.resp.status}). Retrying in {wait}s...")
                     time.sleep(wait)
                     continue
-                print(f"❌ Upload failed: {e}")
-                return None
+                raise RuntimeError(f"Upload failed: {e}") from e
             except Exception as e:
-                print(f"❌ Upload failed: {e}")
-                return None
+                raise RuntimeError(f"Upload failed: {e}") from e
 
         video_id = response.get("id")
         if not video_id:
-            print(f"❌ Upload returned no video id: {response}")
-            return None
+            raise RuntimeError(f"Upload returned no video id: {response}")
 
         url = f"https://youtube.com/shorts/{video_id}"
         ledger[file_hash] = {
