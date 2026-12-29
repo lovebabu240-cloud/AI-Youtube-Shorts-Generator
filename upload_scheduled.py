@@ -46,11 +46,26 @@ def log(msg):
 
 
 def _atomic_write_json(path: str, data: Any) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    parent_dir = os.path.dirname(path) or "."
+    os.makedirs(parent_dir, exist_ok=True)
     tmp_path = f"{path}.tmp"
-    with open(tmp_path, 'w', encoding='utf-8') as f:
-        json.dump(data, f, ensure_ascii=False, indent=4)
+    with open(tmp_path, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, ensure_ascii=False, indent=4)
+        handle.flush()
+        os.fsync(handle.fileno())
     os.replace(tmp_path, path)
+
+    # Persist the directory entry where supported (POSIX); Windows may not
+    # expose O_DIRECTORY, so the atomic replace remains the portable fallback.
+    if hasattr(os, "O_DIRECTORY"):
+        try:
+            dir_fd = os.open(parent_dir, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except OSError:
+            pass
 
 
 def load_history():
