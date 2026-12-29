@@ -18,7 +18,7 @@ import asyncio
 import json
 import os
 import sys
-from datetime import datetime
+from typing import Set
 
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, PROJECT_DIR)
@@ -31,44 +31,41 @@ FINAL_DIR = os.path.join(PROJECT_DIR, "assets", "final")
 HISTORY_FILE = os.path.join(FINAL_DIR, "upload_history.json")
 
 
-def _load_json_list_len(path: str) -> int:
+def _read_json(path: str):
     if not os.path.exists(path):
-        return 0
+        return None
     try:
-        data = json.loads(open(path, "r", encoding="utf-8").read())
+        with open(path, "r", encoding="utf-8") as handle:
+            return json.load(handle)
     except Exception:
-        return 0
+        return None
+
+
+def _load_json_list_len(path: str) -> int:
+    data = _read_json(path)
     return len(data) if isinstance(data, list) else 0
 
 
-def _load_uploaded_names() -> set[str]:
-    if not os.path.exists(HISTORY_FILE):
-        return set()
-    try:
-        raw = json.loads(open(HISTORY_FILE, "r", encoding="utf-8").read())
-    except Exception:
+def _load_uploaded_names() -> Set[str]:
+    raw = _read_json(HISTORY_FILE)
+    if not isinstance(raw, list):
         return set()
 
-    uploaded = set()
-    if isinstance(raw, list):
-        for entry in raw:
-            if isinstance(entry, dict):
-                name = entry.get("filename")
-                if name:
-                    uploaded.add(str(name))
-            elif isinstance(entry, str):
-                uploaded.add(entry)
+    uploaded: Set[str] = set()
+    for entry in raw:
+        if isinstance(entry, dict):
+            name = entry.get("filename")
+            if name:
+                uploaded.add(str(name))
+        elif isinstance(entry, str):
+            uploaded.add(entry)
     return uploaded
 
 
-def _list_final_videos() -> set[str]:
+def _list_final_videos() -> Set[str]:
     if not os.path.exists(FINAL_DIR):
         return set()
-    return {
-        name
-        for name in os.listdir(FINAL_DIR)
-        if name.lower().endswith(".mp4")
-    }
+    return {name for name in os.listdir(FINAL_DIR) if name.lower().endswith(".mp4")}
 
 
 def _pending_video_count() -> int:
@@ -77,12 +74,9 @@ def _pending_video_count() -> int:
     return len(final_videos - uploaded)
 
 
-def _record_generated(state: AutomationState, before_videos: set[str]) -> int:
+def _record_generated(state: AutomationState, before_videos: Set[str]) -> int:
     after_videos = _list_final_videos()
     new_files = len(after_videos - before_videos)
-    # Be conservative: if the generation stage was attempted, count that attempt
-    # even when the renderer produced no new file. This avoids over-consuming API
-    # credits on the next run after a partial failure.
     effective = new_files if new_files > 0 else 1
     state.record_generation_attempt(effective)
     state.save()
@@ -104,7 +98,6 @@ async def run_daily_pipeline(count: int = 2, generate_only: bool = False, upload
     log(f"📦 Budget atual: {state.summarize()}")
     log("═" * 60)
 
-    # 0. SUBIR PENDÊNCIAS PRIMEIRO (sem gastar novas gerações)
     pending_before = _pending_video_count()
     publish_slots = state.remaining_publish_slots
     if pending_before and publish_slots > 0:
@@ -113,8 +106,6 @@ async def run_daily_pipeline(count: int = 2, generate_only: bool = False, upload
         upload_result = upload_batch(count=publish_slots)
         published = _record_published(state, before_history)
         log(f"✅ [ETAPA 0] Publicados agora: {published}")
-        # Preserve the return code for compatibility, but continue as long as the
-        # pipeline has budget left.
         if isinstance(upload_result, int) and upload_result != 0:
             log("⚠️ [ETAPA 0] Upload retornou alerta, mas o pipeline continua.")
 
@@ -127,7 +118,6 @@ async def run_daily_pipeline(count: int = 2, generate_only: bool = False, upload
         state.save()
         return 0
 
-    # 1. GERAÇÃO DE VÍDEOS COM IA
     generation_count = state.plan_generation_count(count)
     if generation_count <= 0:
         log("⏸️ Nenhuma geração planejada para este ciclo.")
@@ -163,7 +153,6 @@ async def run_daily_pipeline(count: int = 2, generate_only: bool = False, upload
         log("✨ Etapa de geração concluída (--generate-only ativo).")
         return 0
 
-    # 2. UPLOAD E METADADOS VIRAIS
     publish_slots = state.remaining_publish_slots
     if publish_slots <= 0:
         log("⏸️ Sem slots de publicação restantes neste ciclo; pulando upload.")
