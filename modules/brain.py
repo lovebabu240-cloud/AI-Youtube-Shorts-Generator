@@ -2,55 +2,55 @@ import os
 import json
 import re
 import time
-from google import genai
+from typing import List, Dict
+
 from dotenv import load_dotenv
+from google import genai
 
 load_dotenv()
 
 DEFAULT_MODEL = "gemini-3.5-flash"
-
-# Gemini returns these when it is overloaded or rate-limiting rather than when
-# the request itself is wrong, so they are worth waiting out.
 RETRYABLE_STATUSES = (429, 500, 502, 503, 504)
-
-# Longest a single retry will sleep. A daily-quota 429 reports delays far past
-# anything worth blocking a run on.
 MAX_RETRY_WAIT = 90
+
+FALLBACK_TOPICS = [
+    "Why humans yawn",
+    "How honey never spoils",
+    "Why the sky changes color at sunset",
+    "How the brain remembers faces",
+    "Why ice floats on water",
+]
+
 
 def _get_client():
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
-        raise RuntimeError("GEMINI_API_KEY is not set. Create a .env file or set the environment variable before running.")
+        raise RuntimeError(
+            "GEMINI_API_KEY is not set. Create a .env file or set the environment variable before running."
+        )
     return genai.Client(api_key=api_key)
 
+
 def _get_model():
-    # An unset CI variable arrives as an empty string, not as None.
     return os.getenv("GEMINI_MODEL") or DEFAULT_MODEL
+
 
 def _is_retryable(error):
     status = getattr(error, "code", None) or getattr(error, "status_code", None)
     if status in RETRYABLE_STATUSES:
         return True
-    # Not every client error exposes a numeric code, so fall back to the text.
     text = str(error)
     return any(str(code) in text for code in RETRYABLE_STATUSES)
 
+
 def _retry_delay(error):
-    """
-    Reads the retryDelay Gemini attaches to a 429. Plain backoff is often
-    shorter than what the server actually wants, which just burns the retries.
-    """
     match = re.search(r"'retryDelay':\s*'(\d+(?:\.\d+)?)s'", str(error))
     if not match:
         return None
-    # Cap it: a daily quota reports delays no run should sit and wait out.
     return min(float(match.group(1)) + 1, MAX_RETRY_WAIT)
 
+
 def _generate(prompt, retries=4):
-    """
-    Calls Gemini, waiting out the overload and rate-limit responses that a
-    scheduled run hits regularly. Raises once the model is genuinely unreachable.
-    """
     client = _get_client()
     model = _get_model()
 
@@ -61,148 +61,114 @@ def _generate(prompt, retries=4):
             if attempt == retries - 1 or not _is_retryable(e):
                 raise
             wait = _retry_delay(e) or 2 ** (attempt + 1)
-            print(f"   ⚠️ Gemini unavailable (attempt {attempt+1}/{retries}). Retrying in {wait:.0f}s...")
+            print(f"   ⚠️ Gemini unavailable (attempt {attempt + 1}/{retries}). Retrying in {wait:.0f}s...")
             time.sleep(wait)
+
 
 class ContentBrain:
     def get_trending_topic(self):
         """
         In a full build, this would scrape Google Trends or Twitter.
-        For now, we ask Gemini to pick a viral niche topic.
+        For unattended runs, a local fallback topic is used whenever Gemini fails.
         """
-        prompts = "Give me 1 specific, viral, and engaging topic for a Short Documentary. It should be a 'Engaging Did you know' fact or a 'Fun/intriguing Engaging News'. return ONLY the topic name."
-        response = _generate(prompts)
-        topic = response.text.strip()
+        prompt = (
+            "Give me 1 specific, viral, and engaging topic for a Short Documentary. "
+            "It should be a 'Engaging Did you know' fact or a 'Fun/intriguing Engaging News'. "
+            "return ONLY the topic name."
+        )
+        try:
+            response = _generate(prompt)
+            topic = (response.text or "").strip()
+            if topic:
+                print(f"🎯 Selected Topic: {topic}")
+                return topic
+        except Exception as e:
+            print(f"   ⚠️ Topic selection failed: {e}. Using fallback topic.")
+
+        topic = FALLBACK_TOPICS[int(time.time()) % len(FALLBACK_TOPICS)]
         print(f"🎯 Selected Topic: {topic}")
         return topic
 
     def generate_script(self, topic, lang="pt-BR"):
         """
         Generates a structured JSON script with visual cues.
+        Falls back to a static evergreen script if the model fails or returns bad JSON.
         """
         lang_instruction = "Strictly in PORTUGUESE (Brasil)" if lang == "pt-BR" else "Strictly in ENGLISH"
         print(f"📝 Writing script in {lang} for: {topic}...")
         prompt = f"""
-    You are the lead scriptwriter for a high-retention "Edutainment" YouTube Shorts channel.
-    Topic: {topic}
+You are the lead scriptwriter for a high-retention "Edutainment" YouTube Shorts channel.
+Topic: {topic}
 
-    ### GOAL:
-    Create a script where every sentence has a "Visual Switch". 
-    To keep retention high, we need TWO different stock videos for every single scene.
+### GOAL:
+Create a script where every sentence has a "Visual Switch".
+To keep retention high, we need TWO different stock videos for every single scene.
 
-    ### 1. SCRIPT REQUIREMENTS (The Voiceover):
-    - **Language:** Write the text strictly in {lang_instruction}.
-    - **Perspective:** Strictly **3rd Person** ("Scientists found..." / "Cientistas descobriram...").
-    - **Tone:** Engaging, fast-paced, logical. No fluff.
-    - **Structure:** 8-9 Scenes total.
-    - **Flow:** Hook -> Context -> Mechanism (How it works) -> Twist -> Outro.
+### 1. SCRIPT REQUIREMENTS (The Voiceover):
+- **Language:** Write the text strictly in {lang_instruction}.
+- **Perspective:** Strictly **3rd Person** ("Scientists found..." / "Cientistas descobriram...").
+- **Tone:** Engaging, fast-paced, logical. No fluff.
+- **Structure:** 8-9 Scenes total.
+- **Flow:** Hook -> Context -> Mechanism (How it works) -> Twist -> Outro.
 
-    ### 2. VISUAL REQUIREMENTS (Dual Visuals):
-    - For EVERY scene, provide TWO distinct search terms in **ENGLISH** (Pexels works best in English):
-      - **visual_1:** Matches the *start* of the sentence.
-      - **visual_2:** Matches the *end* of the sentence or provides a reaction/context.
-    - **Strictly Literal:** If the text is "The economy crashed," do NOT search "sad man". Search "Stock market red chart".
+### 2. VISUAL REQUIREMENTS (Dual Visuals):
+- For EVERY scene, provide TWO distinct search terms in **ENGLISH** (Pexels works best in English):
+  - **visual_1:** Matches the *start* of the sentence.
+  - **visual_2:** Matches the *end* of the sentence or provides a reaction/context.
+- **Strictly Literal:** If the text is "The economy crashed," do NOT search "sad man". Search "Stock market red chart".
 
-    ### OUTPUT FORMAT (Strict JSON):
-    [
-        {{
-            "id": 1,
-            "text": "In 1995, fourteen wolves were released into Yellowstone Park, and they changed the rivers.",
-            "visual_1": "wolves running snow aerial",
-            "visual_2": "river flowing forest drone",
-            "mood": "intriguing" 
-        }},
-        {{
-            "id": 2,
-            "text": "It sounds impossible, but the biology is actually simple math.",
-            "visual_1": "person shocked looking at camera",
-            "visual_2": "blackboard math equations chalk",
-            "mood": "educational"
-        }}
-    ]
-    """
-    #     prompt = f"""
-    # You are a master visual storyteller creating a viral YouTube Short.
-    # Topic: {topic}
-    
-    # ### CRITICAL REQUIREMENTS:
-    # 1. **Perspective:** Strictly **3rd Person** (e.g., "Scientists discovered..." or "The world changed..."). No "I" or "You".
-    # 2. **Tone:** Cinematic, high-stakes, and slightly exaggerated.
-    #    - Use **Power Words**: Instead of "big," use "colossal." Instead of "scary," use "terrifying."
-    #    - The vibe should be "Mystery Documentary" (like Vox or National Geographic but faster).
-    # 3. **Length:** Exactly **8 to 9 scenes**. Total read time 40-50 seconds.
-    # 4. **Visual Strategy:** Keywords must be optimized for Pexels Stock Footage.
-    #    - Use simple, broad nouns: "storm clouds", "ancient ruins", "laboratory microscope".
-    #    - Avoid complex actions or specific people.
-    
-    # ### STRUCTURE GUIDE:
-    # - **Scene 1 (The Hook):** A mind-blowing statement or paradox. Grab attention immediately.
-    # - **Scene 2-3 (The Mystery):** Establish why this is strange, dangerous, or important.
-    # - **Scene 4-7 (The Climax):** The "Wait, what?" moment. The biggest twist or fact.
-    # - **Scene 8-9 (The Mic Drop):** A final haunting thought or powerful conclusion.
-    
-    # ### OUTPUT FORMAT (Strict JSON):
-    # [
-    #     {{
-    #         "id": 1,
-    #         "text": "Deep beneath the Antarctic ice, something IMPOSSIBLE has just been detected.",
-    #         "keywords": "glacier aerial drone cinematic",
-    #         "mood": "ominous" 
-    #     }},
-    #     {{
-    #         "id": 2,
-    #         "text": "For centuries, maps showed this area as empty... they were wrong.",
-    #         "keywords": "old map ancient paper table",
-    #         "mood": "mystery"
-    #     }}
-    # ]
-    # """
-    
+### OUTPUT FORMAT (Strict JSON):
+[
+    {
+        "id": 1,
+        "text": "In 1995, fourteen wolves were released into Yellowstone Park, and they changed the rivers.",
+        "visual_1": "wolves running snow aerial",
+        "visual_2": "river flowing forest drone",
+        "mood": "intriguing"
+    },
+    {
+        "id": 2,
+        "text": "It sounds impossible, but the biology is actually simple math.",
+        "visual_1": "person shocked looking at camera",
+        "visual_2": "blackboard math equations chalk",
+        "mood": "educational"
+    }
+]
+"""
 
-        # Unattended runs cannot recover from a single malformed reply, so retry.
         for attempt in range(3):
-            response = _generate(prompt)
-
-            # Clean the response to ensure it's valid JSON (sometimes AI adds markdown)
-            clean_text = response.text.replace('```json', '').replace('```', '').strip()
-
             try:
+                response = _generate(prompt)
+                clean_text = (response.text or "").replace('```json', '').replace('```', '').strip()
                 script_data = json.loads(clean_text)
-            except json.JSONDecodeError:
-                print(f"   ⚠️ Invalid JSON (attempt {attempt+1}/3). Raw output:")
-                print(clean_text[:500])
-                continue
+                script_data = self._sanitize(script_data)
+                if script_data:
+                    return script_data
+                print(f"   ⚠️ Script had no usable scenes (attempt {attempt + 1}/3).")
+            except Exception as e:
+                print(f"   ⚠️ Invalid script response (attempt {attempt + 1}/3): {e}")
 
-            script_data = self._sanitize(script_data)
-            if script_data:
-                return script_data
-            print(f"   ⚠️ Script had no usable scenes (attempt {attempt+1}/3).")
-
-        print("❌ Script generation failed after 3 attempts.")
-        return None
+        print("   ⚠️ Falling back to evergreen script template.")
+        return self._fallback_script(topic=topic, lang=lang)
 
     def generate_metadata(self, topic, script_data):
-        """
-        Writes the YouTube title, description and tags for a finished short.
-        Falls back to the topic itself if the model misbehaves — a weak title is
-        better than a failed upload.
-        """
-        narration = " ".join(scene['text'] for scene in script_data)
+        """Writes the YouTube title, description and tags for a finished short."""
+        narration = " ".join(scene['text'] for scene in script_data if isinstance(scene, dict) and scene.get('text'))
 
         prompt = f"""
-    Write YouTube Shorts metadata for this video.
+Write YouTube Shorts metadata for this video.
 
-    Topic: {topic}
-    Narration: {narration}
+Topic: {topic}
+Narration: {narration}
 
-    Rules:
-    - "title": under 80 characters, curiosity-driven, no clickbait punctuation spam.
-    - "description": 2-3 sentences summarizing the video, then a blank line, then "#Shorts".
-    - "tags": 8-12 lowercase search keywords, no "#" prefix.
+Rules:
+- "title": under 80 characters, curiosity-driven, no clickbait punctuation spam.
+- "description": 2-3 sentences summarizing the video, then a blank line, then "#Shorts".
+- "tags": 8-12 lowercase search keywords, no "#" prefix.
 
-    Return ONLY strict JSON:
-    {{"title": "...", "description": "...", "tags": ["...", "..."]}}
-    """
+Return ONLY strict JSON:
+{{"title": "...", "description": "...", "tags": ["...", "..."]}}
+"""
 
         fallback = {
             "title": topic[:80],
@@ -212,7 +178,7 @@ class ContentBrain:
 
         try:
             response = _generate(prompt)
-            clean_text = response.text.replace('```json', '').replace('```', '').strip()
+            clean_text = (response.text or "").replace('```json', '').replace('```', '').strip()
             metadata = json.loads(clean_text)
         except Exception as e:
             print(f"   ⚠️ Metadata generation failed ({e}). Using the topic as the title.")
@@ -238,15 +204,11 @@ class ContentBrain:
 
     @staticmethod
     def _sanitize(script_data):
-        """
-        Drops malformed scenes and renumbers ids so downstream modules can rely
-        on 'id' and 'text' always being present.
-        """
         if not isinstance(script_data, list):
             print(f"   ⚠️ Expected a list of scenes, got {type(script_data).__name__}.")
             return None
 
-        scenes = []
+        scenes: List[Dict[str, str]] = []
         for raw in script_data:
             if not isinstance(raw, dict):
                 continue
@@ -259,14 +221,109 @@ class ContentBrain:
             scenes.append(scene)
 
         return scenes or None
-        
-# --- TESTING THE MODULE ---
+
+    @staticmethod
+    def _fallback_script(topic, lang="pt-BR"):
+        topic_text = str(topic or "evergreen facts").strip()
+        is_pt = lang == "pt-BR"
+        scenes = [
+            {
+                "id": 1,
+                "text": (
+                    f"Todo mundo acha {topic_text} simples, mas existe um detalhe que muda tudo."
+                    if is_pt else
+                    f"Everyone thinks {topic_text} is simple, but one detail changes everything."
+                ),
+                "visual_1": "person surprised closeup",
+                "visual_2": "fast transition abstract motion",
+                "mood": "hook",
+            },
+            {
+                "id": 2,
+                "text": (
+                    "Na superfície, tudo parece normal, mas a história real começa antes do que se imagina."
+                    if is_pt else
+                    "On the surface, everything looks normal, but the real story starts earlier than most people think."
+                ),
+                "visual_1": "city street daytime",
+                "visual_2": "timeline animation concept",
+                "mood": "context",
+            },
+            {
+                "id": 3,
+                "text": (
+                    "Quando os detalhes certos se conectam, o resultado muda completamente."
+                    if is_pt else
+                    "When the right details connect, the outcome changes completely."
+                ),
+                "visual_1": "hands connecting puzzle pieces",
+                "visual_2": "data chart moving upward",
+                "mood": "explain",
+            },
+            {
+                "id": 4,
+                "text": (
+                    "É aí que o assunto deixa de ser curioso e vira realmente importante."
+                    if is_pt else
+                    "That is when the topic stops being curious and starts becoming important."
+                ),
+                "visual_1": "news headline scrolling",
+                "visual_2": "serious face closeup",
+                "mood": "turn",
+            },
+            {
+                "id": 5,
+                "text": (
+                    "O ponto principal funciona por um mecanismo simples, mas contraintuitivo."
+                    if is_pt else
+                    "The main idea works through a simple but counterintuitive mechanism."
+                ),
+                "visual_1": "science lab microscope",
+                "visual_2": "simple animation diagram",
+                "mood": "mechanism",
+            },
+            {
+                "id": 6,
+                "text": (
+                    "Por isso, a maioria das pessoas entende só a metade da história."
+                    if is_pt else
+                    "That is why most people only understand half of the story."
+                ),
+                "visual_1": "confused crowd",
+                "visual_2": "split screen comparison",
+                "mood": "contrast",
+            },
+            {
+                "id": 7,
+                "text": (
+                    "Quando se observa com atenção, a resposta fica muito mais clara."
+                    if is_pt else
+                    "When it is looked at closely, the answer becomes much clearer."
+                ),
+                "visual_1": "magnifying glass over text",
+                "visual_2": "bright reveal light",
+                "mood": "reveal",
+            },
+            {
+                "id": 8,
+                "text": (
+                    "No fim, o que parecia pequeno na verdade explica muita coisa."
+                    if is_pt else
+                    "In the end, what seemed small actually explains a lot."
+                ),
+                "visual_1": "small object in large room",
+                "visual_2": "big picture montage",
+                "mood": "ending",
+            },
+        ]
+        return scenes
+
+
 if __name__ == "__main__":
     brain = ContentBrain()
     topic = brain.get_trending_topic()
     script = brain.generate_script(topic)
-    
-    # Save to file to verify
-    with open("script.json", "w") as f:
-        json.dump(script, f, indent=4)
+
+    with open("script.json", "w", encoding="utf-8") as f:
+        json.dump(script, f, ensure_ascii=False, indent=4)
         print("✅ Script saved to script.json")
