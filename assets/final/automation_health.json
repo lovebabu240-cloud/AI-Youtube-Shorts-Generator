@@ -1,21 +1,14 @@
 {
-  "timestamp": "2026-12-29T12:57:50",
-  "status": "partial_failure",
-  "phase_status": "upload_only_complete",
-  "run_id": "52524025140",
+  "timestamp": "2026-12-29T13:55:45",
+  "status": "upload_preflight_failed",
+  "phase_status": "upload_preflight_failed",
+  "run_id": "52535414437",
   "phase_history": [
     {
-      "timestamp": "2026-12-29T12:49:29",
-      "status": "healthy",
+      "timestamp": "2026-12-29T13:55:44",
+      "status": "degraded",
       "check_type": "self_check",
       "exit_code": null,
-      "error": null
-    },
-    {
-      "timestamp": "2026-12-29T12:57:49",
-      "status": "generate_only_partial_failure",
-      "check_type": "generate_only",
-      "exit_code": 1,
       "error": null
     }
   ],
@@ -28,9 +21,6 @@
   "ffmpeg": true,
   "ffprobe": true,
   "check_type": "upload_only",
-  "pending_before": 0,
-  "pending_after": 0,
-  "published_today": 0,
-  "upload_exit_code": 0,
-  "unresolved_uploads": 0
+  "error": "Missing YouTube OAuth configuration: YOUTUBE_REFRESH_TOKEN",
+  "pending_before": 0
 }
