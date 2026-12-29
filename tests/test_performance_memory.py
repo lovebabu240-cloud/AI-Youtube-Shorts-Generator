@@ -111,6 +111,25 @@ class PerformanceMemoryTests(unittest.TestCase):
         self.assertEqual(bucket["last_stage"], "analytics")
         self.assertGreater(bucket["score_total"], 0)
 
+    def test_record_publish_event_stores_markers_without_score(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            performance_file = Path(temp_dir) / "performance_memory.json"
+            with patch.object(performance_memory, "PERFORMANCE_MEMORY_FILE", str(performance_file)):
+                performance_memory.record_publish_event(
+                    "Why honey never spoils",
+                    title="Why honey never spoils still surprises experts today",
+                    url="https://youtube.com/shorts/example",
+                )
+
+                data = performance_memory.load_performance_memory()
+                bucket = data["why honey never spoils"]
+
+        self.assertEqual(bucket["publish_events"], 1)
+        self.assertEqual(bucket["last_title"], "Why honey never spoils still surprises experts today")
+        self.assertEqual(bucket["last_upload_url"], "https://youtube.com/shorts/example")
+        self.assertEqual(bucket["runs"], 0)
+        self.assertEqual(bucket["last_stage"], "uploaded")
+
 
 if __name__ == "__main__":
     unittest.main()
