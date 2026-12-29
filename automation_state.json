@@ -1,14 +1,14 @@
 {
   "timezone": "Asia/Kolkata",
   "cycle_mode": "daily",
-  "cycle_key": "",
+  "cycle_key": "2026-12-29",
   "target_videos": 1,
   "max_videos": 3,
   "max_generation_attempts": 3,
-  "generated_attempts_today": 0,
+  "generated_attempts_today": 3,
   "published_today": 0,
-  "last_run_at": "",
-  "last_generation_at": "",
+  "last_run_at": "2026-12-29T18:27:49+05:30",
+  "last_generation_at": "2026-12-29T18:27:49+05:30",
   "last_publish_at": "",
-  "notes": ""
+  "notes": "Cycle reset"
 }
