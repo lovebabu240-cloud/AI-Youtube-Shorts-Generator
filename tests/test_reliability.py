@@ -494,6 +494,7 @@ class ReliabilityRegressionTests(unittest.TestCase):
         self.assertLess(pending_artifact, upload)
         self.assertIn("actions: read", workflow)
         self.assertIn("`short-${run.id}`", workflow)
+        self.assertIn("name: diagnostics-short-${{ github.run_id }}", workflow)
 
 
 if __name__ == "__main__":
