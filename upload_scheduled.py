@@ -29,6 +29,7 @@ VIDEO_DIR = os.path.join(PROJECT_DIR, "assets", "final")
 HISTORY_FILE = os.path.join(VIDEO_DIR, "upload_history.json")
 METADATA_FILE = os.path.join(VIDEO_DIR, "metadata_review.json")
 REPORT_FILE = os.path.join(VIDEO_DIR, "automation_run_report.json")
+UPLOAD_LOCK_FILE = os.path.join(VIDEO_DIR, ".upload.lock")
 SCHEDULE_LOG = os.path.join(PROJECT_DIR, "upload_schedule.log")
 DEFAULT_VIDEOS_PER_DAY = 2
 DELAY_BETWEEN_UPLOADS = 120  # 2 minutos entre cada vídeo
@@ -152,7 +153,64 @@ def _upload_with_retry(youtube, video_path: str, meta: Dict[str, Any], lang_code
         return None, str(exc)
 
 
-def upload_batch(count=DEFAULT_VIDEOS_PER_DAY):
+def _acquire_upload_lock() -> bool:
+    os.makedirs(VIDEO_DIR, exist_ok=True)
+
+    try:
+        fd = os.open(UPLOAD_LOCK_FILE, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        try:
+            with open(UPLOAD_LOCK_FILE, "r", encoding="utf-8") as handle:
+                owner_pid = int(handle.read().strip())
+        except Exception:
+            log("❌ Upload lock exists but its owner cannot be verified; refusing a concurrent upload.")
+            return False
+
+        try:
+            os.kill(owner_pid, 0)
+            log(f"⏸️ Another upload process is already running (PID {owner_pid}).")
+            return False
+        except ProcessLookupError:
+            try:
+                os.remove(UPLOAD_LOCK_FILE)
+            except OSError:
+                return False
+            return _acquire_upload_lock()
+        except PermissionError:
+            log(f"⏸️ Upload lock belongs to PID {owner_pid}; permission denied while checking it.")
+            return False
+        except OSError:
+            log("⏸️ Cannot verify upload-lock owner; refusing to risk a duplicate upload.")
+            return False
+
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(str(os.getpid()))
+    except Exception:
+        try:
+            os.remove(UPLOAD_LOCK_FILE)
+        except OSError:
+            pass
+        return False
+
+    return True
+
+
+def _release_upload_lock() -> None:
+    try:
+        if not os.path.exists(UPLOAD_LOCK_FILE):
+            return
+        with open(UPLOAD_LOCK_FILE, "r", encoding="utf-8") as handle:
+            owner_pid = int(handle.read().strip())
+        if owner_pid == os.getpid():
+            os.remove(UPLOAD_LOCK_FILE)
+        else:
+            log("⚠️ Upload lock ownership changed; leaving it untouched.")
+    except Exception as exc:
+        log(f"⚠️ Could not clear upload lock: {exc}")
+
+
+def _upload_batch_locked(count=DEFAULT_VIDEOS_PER_DAY):
     state = AutomationState.load()
     allowed = state.plan_publish_count(count)
     if allowed <= 0:
@@ -269,6 +327,17 @@ def upload_batch(count=DEFAULT_VIDEOS_PER_DAY):
         log(f"📅 Previsão: mais {days_left} dia(s) para completar")
 
     return 0 if success == len(batch) else 1
+
+
+def upload_batch(count=DEFAULT_VIDEOS_PER_DAY):
+    if not _acquire_upload_lock():
+        log("❌ Upload batch not started because another upload owns the lock.")
+        return 1
+
+    try:
+        return _upload_batch_locked(count)
+    finally:
+        _release_upload_lock()
 
 
 def show_status():
