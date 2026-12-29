@@ -13,6 +13,8 @@ from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaFileUpload
 
+from modules.performance_memory import record_publish_event
+
 # Uploading is the only scope this needs. Keeping it narrow means the consent
 # screen cannot hand out read/write access to the rest of the channel.
 SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
@@ -263,7 +265,7 @@ class YouTubeUploader:
         return _build_youtube_client(credentials)
 
     def upload(self, video_path, title, description, tags=None, privacy_status="private",
-               category_id="27"):
+               category_id="27", topic=None):
         if not _acquire_upload_ledger_lock():
             raise RuntimeError("Another direct YouTube upload is already using the upload ledger.")
         try:
@@ -274,12 +276,13 @@ class YouTubeUploader:
                 tags=tags,
                 privacy_status=privacy_status,
                 category_id=category_id,
+                topic=topic,
             )
         finally:
             _release_upload_ledger_lock()
 
     def _upload_locked(self, video_path, title, description, tags=None, privacy_status="private",
-                       category_id="27"):
+                       category_id="27", topic=None):
         """
         Uploads video_path and returns the new video's URL.
 
@@ -301,6 +304,7 @@ class YouTubeUploader:
         # YouTube truncates past these limits, so trim deliberately instead.
         title = title[:100]
         description = description[:5000]
+        topic_key = str(topic or title).strip() or title
 
         file_hash = _file_hash(video_path)
         ledger = _load_ledger()
@@ -309,6 +313,10 @@ class YouTubeUploader:
             url = existing.get("url")
             if url:
                 print(f"♻️ Skipping duplicate upload for {video_path}. Reusing {url}")
+                try:
+                    record_publish_event(topic_key, title=title, url=url, stage="uploaded")
+                except Exception as exc:
+                    print(f"⚠️ Could not persist publish marker: {exc}")
                 return url
             raise RuntimeError(
                 f"Previous upload for {video_path} is unresolved "
@@ -344,6 +352,7 @@ class YouTubeUploader:
         ledger[file_hash] = {
             "status": "in_progress",
             "title": title,
+            "topic": topic_key,
             "video_path": os.path.abspath(video_path),
             "started_at": datetime.now(timezone.utc).isoformat(),
         }
@@ -409,10 +418,16 @@ class YouTubeUploader:
             "url": url,
             "video_id": video_id,
             "title": title,
+            "topic": topic_key,
             "uploaded_at": datetime.now(timezone.utc).isoformat(),
             "video_path": os.path.abspath(video_path),
         }
         _save_ledger(ledger)
+
+        try:
+            record_publish_event(topic_key, title=title, url=url, stage="uploaded")
+        except Exception as exc:
+            print(f"⚠️ Could not persist publish marker: {exc}")
 
         print(f"✅ Uploaded: {url}")
         return url
