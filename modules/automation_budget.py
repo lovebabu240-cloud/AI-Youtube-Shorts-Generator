@@ -1,0 +1,154 @@
+"""Persistent automation state and quota-cycle helper.
+
+This module keeps the daily/monthly automation counters in a small JSON file so
+scheduled runs can decide whether to generate new shorts, upload pending ones,
+or pause until the next quota cycle.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, asdict
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict
+from zoneinfo import ZoneInfo
+
+PROJECT_DIR = Path(__file__).resolve().parent.parent
+STATE_FILE = PROJECT_DIR / "automation_state.json"
+DEFAULT_TIMEZONE = os.getenv("AUTOMATION_TIMEZONE", "Asia/Kolkata")
+DEFAULT_CYCLE_MODE = os.getenv("AUTOMATION_CYCLE_MODE", "daily").strip().lower() or "daily"
+DEFAULT_TARGET_VIDEOS = int(os.getenv("AUTOMATION_TARGET_VIDEOS", "1"))
+DEFAULT_MAX_VIDEOS = int(os.getenv("AUTOMATION_MAX_VIDEOS", "3"))
+DEFAULT_MAX_GENERATION_ATTEMPTS = int(os.getenv("AUTOMATION_MAX_GENERATION_ATTEMPTS", str(DEFAULT_MAX_VIDEOS)))
+
+
+def _now() -> datetime:
+    return datetime.now(ZoneInfo(DEFAULT_TIMEZONE))
+
+
+def _cycle_key(now: datetime | None = None) -> str:
+    dt = now or _now()
+    mode = DEFAULT_CYCLE_MODE
+    if mode == "monthly":
+        return dt.strftime("%Y-%m")
+    if mode == "weekly":
+        year, week, _ = dt.isocalendar()
+        return f"{year}-W{week:02d}"
+    return dt.strftime("%Y-%m-%d")
+
+
+def _coerce_int(value: Any, default: int) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+@dataclass
+class AutomationState:
+    timezone: str = DEFAULT_TIMEZONE
+    cycle_mode: str = DEFAULT_CYCLE_MODE
+    cycle_key: str = ""
+    target_videos: int = DEFAULT_TARGET_VIDEOS
+    max_videos: int = DEFAULT_MAX_VIDEOS
+    max_generation_attempts: int = DEFAULT_MAX_GENERATION_ATTEMPTS
+    generated_attempts_today: int = 0
+    published_today: int = 0
+    last_run_at: str = ""
+    last_generation_at: str = ""
+    last_publish_at: str = ""
+    notes: str = ""
+
+    @classmethod
+    def load(cls) -> "AutomationState":
+        if STATE_FILE.exists():
+            try:
+                raw = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+                state = cls(
+                    timezone=str(raw.get("timezone") or DEFAULT_TIMEZONE),
+                    cycle_mode=str(raw.get("cycle_mode") or DEFAULT_CYCLE_MODE),
+                    cycle_key=str(raw.get("cycle_key") or ""),
+                    target_videos=_coerce_int(raw.get("target_videos"), DEFAULT_TARGET_VIDEOS),
+                    max_videos=_coerce_int(raw.get("max_videos"), DEFAULT_MAX_VIDEOS),
+                    max_generation_attempts=_coerce_int(
+                        raw.get("max_generation_attempts"), DEFAULT_MAX_GENERATION_ATTEMPTS
+                    ),
+                    generated_attempts_today=_coerce_int(raw.get("generated_attempts_today"), 0),
+                    published_today=_coerce_int(raw.get("published_today"), 0),
+                    last_run_at=str(raw.get("last_run_at") or ""),
+                    last_generation_at=str(raw.get("last_generation_at") or ""),
+                    last_publish_at=str(raw.get("last_publish_at") or ""),
+                    notes=str(raw.get("notes") or ""),
+                )
+            except Exception:
+                state = cls()
+        else:
+            state = cls()
+
+        state._normalize_cycle()
+        return state
+
+    def _normalize_cycle(self) -> None:
+        current = _cycle_key()
+        if self.cycle_key != current:
+            self.cycle_key = current
+            self.generated_attempts_today = 0
+            self.published_today = 0
+            self.last_generation_at = ""
+            self.last_publish_at = ""
+            self.notes = "Cycle reset"
+
+        # Keep the in-memory configuration aligned with the latest env values.
+        self.timezone = DEFAULT_TIMEZONE
+        self.cycle_mode = DEFAULT_CYCLE_MODE
+        self.target_videos = DEFAULT_TARGET_VIDEOS
+        self.max_videos = DEFAULT_MAX_VIDEOS
+        self.max_generation_attempts = DEFAULT_MAX_GENERATION_ATTEMPTS
+
+    def save(self) -> None:
+        STATE_FILE.write_text(json.dumps(asdict(self), ensure_ascii=False, indent=2), encoding="utf-8")
+
+    @property
+    def remaining_generation_attempts(self) -> int:
+        return max(0, self.max_generation_attempts - self.generated_attempts_today)
+
+    @property
+    def remaining_publish_slots(self) -> int:
+        return max(0, self.max_videos - self.published_today)
+
+    @property
+    def minimum_remaining_to_hit_target(self) -> int:
+        return max(0, self.target_videos - self.published_today)
+
+    def record_generation_attempt(self, count: int) -> None:
+        if count <= 0:
+            return
+        self.generated_attempts_today += count
+        self.last_generation_at = _now().isoformat(timespec="seconds")
+        self.last_run_at = self.last_generation_at
+
+    def record_publications(self, count: int) -> None:
+        if count <= 0:
+            return
+        self.published_today += count
+        self.last_publish_at = _now().isoformat(timespec="seconds")
+        self.last_run_at = self.last_publish_at
+
+    def summarize(self) -> str:
+        return (
+            f"cycle={self.cycle_key} | "
+            f"published={self.published_today}/{self.max_videos} | "
+            f"generated={self.generated_attempts_today}/{self.max_generation_attempts} | "
+            f"target={self.target_videos}"
+        )
+
+    def plan_generation_count(self, requested: int) -> int:
+        requested = max(0, requested)
+        return min(requested, self.remaining_generation_attempts, self.remaining_publish_slots)
+
+    def plan_publish_count(self, requested: int | None = None) -> int:
+        if requested is None:
+            requested = self.remaining_publish_slots
+        return min(max(0, requested), self.remaining_publish_slots)
