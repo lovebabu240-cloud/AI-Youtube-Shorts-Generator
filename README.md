@@ -101,6 +101,7 @@ Required:
 
 - `GEMINI_API_KEY` for script generation
 - `PEXELS_API_KEY` for stock video search/download
+- Production generation fails fast when `PEXELS_API_KEY` is missing. Placeholder-only visuals are not publishable, so configure this key as a GitHub Actions repository secret before enabling scheduled generation.
 
 Optional:
 
