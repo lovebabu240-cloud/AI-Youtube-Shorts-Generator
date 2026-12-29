@@ -231,6 +231,43 @@ Previous draft:
 {json.dumps(prior_script, ensure_ascii=False)}
 """.strip()
 
+    @staticmethod
+    def _metadata_summary(quality: Dict[str, Any]) -> str:
+        score = quality.get("score", 0)
+        status = quality.get("status", "blocked")
+        issues = quality.get("issues", []) or []
+        issue_text = ", ".join(issues[:8]) if issues else "none"
+        return f"score={score}, status={status}, issues={issue_text}"
+
+    @staticmethod
+    def _metadata_revision_prompt(
+        topic: str,
+        narration: str,
+        prior_metadata: Dict[str, Any],
+        quality: Dict[str, Any],
+    ) -> str:
+        issues = quality.get("issues", []) or []
+        issue_block = "\n".join(f"- {issue}" for issue in issues) or "- none"
+        return f"""
+You are the metadata strategist for a high-retention YouTube Shorts channel.
+Topic: {topic}
+Narration: {narration}
+
+Improve the current metadata so it is more clickable and searchable.
+
+Current metadata issues:
+{issue_block}
+
+Rules:
+- Return only strict JSON.
+- title: 40-80 characters, curiosity-driven, no spam punctuation.
+- description: 2-3 clear sentences, then a blank line, then "#Shorts".
+- tags: 8-12 lowercase search keywords.
+
+Current draft:
+{json.dumps(prior_metadata, ensure_ascii=False)}
+""".strip()
+
     def get_trending_topic(self):
         """
         In a full build, this would scrape Google Trends or Twitter.
@@ -269,6 +306,58 @@ Previous draft:
 
     def _score_content(self, script_data):
         return score_content_script(script_data)
+
+    def _score_metadata(self, metadata: Dict[str, Any]) -> Dict[str, Any]:
+        if not isinstance(metadata, dict):
+            return {"score": 0, "status": "blocked", "issues": ["missing_metadata"]}
+
+        score = 100
+        issues: List[str] = []
+
+        title = str(metadata.get("title", "")).strip()
+        description = str(metadata.get("description", "")).strip()
+        tags = metadata.get("tags") or []
+
+        if len(title) < 20:
+            score -= 15
+            issues.append("weak_title")
+        if len(title) > 80:
+            score -= 10
+            issues.append("title_too_long")
+        if not any(word in title.lower() for word in ("why", "how", "secret", "never", "impossible", "discovered")):
+            score -= 10
+            issues.append("weak_title_hook")
+
+        if len(description) < 60:
+            score -= 10
+            issues.append("short_description")
+        if "#shorts" not in description.lower():
+            score -= 10
+            issues.append("missing_shorts")
+        if description.count(".") + description.count("!") + description.count("?") < 2:
+            score -= 5
+            issues.append("thin_description")
+
+        if not isinstance(tags, list) or not tags:
+            score -= 15
+            issues.append("missing_tags")
+        else:
+            if len(tags) < 8:
+                score -= 10
+                issues.append("too_few_tags")
+            if len(tags) > 12:
+                score -= 5
+                issues.append("too_many_tags")
+            if any(str(tag).strip() != str(tag).strip().lower() for tag in tags):
+                score -= 5
+                issues.append("tags_not_lowercase")
+
+        score = max(0, score)
+        return {
+            "score": score,
+            "status": "passed" if score >= 70 else "blocked",
+            "issues": issues,
+        }
 
     def generate_script(self, topic, lang="pt-BR"):
         """
@@ -401,8 +490,15 @@ To keep retention high, we need TWO different stock videos for every single scen
 
         cached = _load_json_file(cache_path)
         if cached and self._is_valid_metadata(cached):
-            print(f"♻️ Reusing cached metadata for: {topic}")
-            return cached
+            cached_quality = cached.get("quality")
+            if not cached_quality:
+                cached_quality = self._score_metadata(cached)
+            if cached_quality.get("status") == "passed":
+                print(f"♻️ Reusing cached metadata for: {topic}")
+                return cached
+            print(
+                f"   ⚠️ Cached metadata blocked by quality gate ({self._metadata_summary(cached_quality)}). Regenerating."
+            )
 
         prompt = f"""
 Write YouTube Shorts metadata for this video.
@@ -425,35 +521,75 @@ Return ONLY strict JSON:
             "tags": [],
         }
 
-        try:
-            response = _generate(prompt)
-            clean_text = (response.text or "").replace("```json", "").replace("```", "").strip()
-            metadata = json.loads(clean_text)
-        except Exception as e:
-            print(f"   ⚠️ Metadata generation failed ({e}). Using the topic as the title.")
-            _save_json_file(cache_path, fallback)
-            return fallback
+        best_metadata = None
+        best_quality = None
+        prompt_in = prompt
 
-        if not self._is_valid_metadata(metadata):
-            print("   ⚠️ Metadata had no usable title. Using the topic as the title.")
-            _save_json_file(cache_path, fallback)
-            return fallback
+        for attempt in range(4):
+            try:
+                response = _generate(prompt_in)
+                clean_text = (response.text or "").replace("```json", "").replace("```", "").strip()
+                metadata = json.loads(clean_text)
+            except Exception as e:
+                print(f"   ⚠️ Metadata generation failed (attempt {attempt + 1}/4): {e}")
+                continue
 
-        tags = metadata.get("tags") or []
-        if not isinstance(tags, list):
-            tags = []
+            if not self._is_valid_metadata(metadata):
+                print("   ⚠️ Metadata had no usable title. Regenerating.")
+                continue
 
-        description = str(metadata.get("description", "")).strip() or fallback["description"]
-        if "#Shorts" not in description:
-            description = f"{description}\n\n#Shorts"
+            tags = metadata.get("tags") or []
+            if not isinstance(tags, list):
+                tags = []
 
-        result = {
-            "title": str(metadata["title"]).strip(),
-            "description": description,
-            "tags": [str(tag).strip() for tag in tags if str(tag).strip()],
-        }
-        _save_json_file(cache_path, result)
-        return result
+            description = str(metadata.get("description", "")).strip() or fallback["description"]
+            if "#Shorts" not in description:
+                description = f"{description}\n\n#Shorts"
+
+            result = {
+                "title": str(metadata["title"]).strip(),
+                "description": description,
+                "tags": [str(tag).strip() for tag in tags if str(tag).strip()],
+            }
+            quality = self._score_metadata(result)
+            best_metadata = result
+            best_quality = quality
+
+            if quality.get("status") == "passed":
+                _save_json_file(cache_path, {"title": result["title"], "description": result["description"], "tags": result["tags"], "quality": quality})
+                print(f"✅ Metadata passed quality gate ({self._metadata_summary(quality)}).")
+                return result
+
+            print(
+                f"   ⚠️ Metadata blocked by quality gate (attempt {attempt + 1}/4; {self._metadata_summary(quality)})."
+            )
+            prompt_in = self._metadata_revision_prompt(topic, narration, result, quality)
+
+        if best_metadata and best_quality:
+            print("   ⚠️ Falling back to best available metadata draft after quality retries.")
+            _save_json_file(
+                cache_path,
+                {
+                    "title": best_metadata["title"],
+                    "description": best_metadata["description"],
+                    "tags": best_metadata["tags"],
+                    "quality": best_quality,
+                },
+            )
+            return best_metadata
+
+        print("   ⚠️ Metadata generation failed repeatedly. Using fallback metadata.")
+        fallback_quality = self._score_metadata(fallback)
+        _save_json_file(
+            cache_path,
+            {
+                "title": fallback["title"],
+                "description": fallback["description"],
+                "tags": fallback["tags"],
+                "quality": fallback_quality,
+            },
+        )
+        return fallback
 
     @staticmethod
     def _sanitize(script_data):
