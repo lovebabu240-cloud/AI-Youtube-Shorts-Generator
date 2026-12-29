@@ -110,7 +110,32 @@ def get_pending_videos():
         entry.get('filename', entry) if isinstance(entry, dict) else entry
         for entry in history
     ]
-    return [v for v in all_videos if v not in uploaded]
+    pending = []
+    for video in all_videos:
+        if video in uploaded:
+            continue
+
+        quality_path = os.path.join(VIDEO_DIR, f"{video}.quality.json")
+        if os.path.exists(quality_path):
+            try:
+                with open(quality_path, "r", encoding="utf-8") as handle:
+                    quality = json.load(handle)
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Quality report is unreadable for {video}; refusing to publish."
+                ) from exc
+
+            if not isinstance(quality, dict) or not isinstance(quality.get("status"), str):
+                raise RuntimeError(
+                    f"Quality report is invalid for {video}; refusing to publish."
+                )
+            if quality["status"] == "blocked_no_real_visuals":
+                log(f"⏭️ Skipping {video}: quality gate reports no real visual assets.")
+                continue
+
+        pending.append(video)
+
+    return pending
 
 
 def ensure_metadata():
