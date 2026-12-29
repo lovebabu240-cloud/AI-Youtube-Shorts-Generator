@@ -1,0 +1,39 @@
+name: Python CI
+
+on:
+  push:
+    branches:
+      - "**"
+  pull_request:
+    branches:
+      - "**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  syntax-and-imports:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Compile Python sources
+        run: python -m compileall -q main.py daily_pipeline.py upload_scheduled.py modules
+
+      - name: Import core pipeline modules
+        run: |
+          python -c "import main; import daily_pipeline; import upload_scheduled"
+          python -c "import modules.automation_budget; import modules.asset_manager; import modules.audio; import modules.brain; import modules.composer; import modules.uploader"
