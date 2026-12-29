@@ -162,6 +162,12 @@ def _available_publish_slots(state: AutomationState) -> int:
     return max(0, state.remaining_publish_slots - uncertain)
 
 
+def _available_generation_slots(state: AutomationState) -> int:
+    # Pending videos already occupy future publish capacity; do not generate a
+    # new backlog larger than the remaining safe quota can process.
+    return max(0, _available_publish_slots(state) - _pending_video_count())
+
+
 def _pending_video_count() -> int:
     final_videos = _list_final_videos()
     uploaded = _load_uploaded_names()
@@ -377,7 +383,7 @@ async def run_daily_pipeline(count: int = 2, generate_only: bool = False, upload
         )
         return 1 if budget_failed else 0
 
-    generation_count = min(state.plan_generation_count(count), _available_publish_slots(state))
+    generation_count = min(state.plan_generation_count(count), _available_generation_slots(state))
     if generation_count <= 0:
         log("⏸️ Nenhuma geração planejada para este ciclo.")
         state.save()
