@@ -173,6 +173,23 @@ def _is_valid_asset_map(value: Any, scene_count: int) -> bool:
     return isinstance(value, list) and len(value) == scene_count
 
 
+def _is_valid_rendered_scenes(value: Any, expected_count: int, composer: Composer) -> bool:
+    """Reject incomplete, missing, empty, or unreadable cached scene renders."""
+    if not isinstance(value, list) or len(value) != expected_count:
+        return False
+
+    for path in value:
+        if not isinstance(path, str) or not os.path.isfile(path):
+            return False
+        try:
+            if os.path.getsize(path) <= 0 or composer.get_duration(path) <= 0:
+                return False
+        except OSError:
+            return False
+
+    return True
+
+
 def _is_valid_final_path(value: Any) -> bool:
     return isinstance(value, str) and os.path.exists(value) and os.path.getsize(value) > 0
 
@@ -378,9 +395,14 @@ async def generate_one(args, run_index: int = 0):
 
     composer = Composer()
     final_scene_paths = state.get("final_scene_paths")
-    if not _is_valid_asset_map(final_scene_paths, len(script)):
+    if not _is_valid_rendered_scenes(final_scene_paths, len(script), composer):
         try:
             final_scene_paths = composer.render_all_scenes(script, assets_map)
+            if not _is_valid_rendered_scenes(final_scene_paths, len(script), composer):
+                raise RuntimeError(
+                    f"Rendered scene validation failed: expected {len(script)} valid scenes, "
+                    f"received {len(final_scene_paths) if isinstance(final_scene_paths, list) else 0}."
+                )
             state["final_scene_paths"] = final_scene_paths
             state["status"] = "scenes_rendered"
             _save_state(signature, state)
