@@ -105,7 +105,8 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          if ! git diff --quiet -- automation_state.json assets/final/upload_history.json assets/final/metadata_review.json; then
+          CHANGES=$(git status --porcelain -- automation_state.json assets/final/upload_history.json assets/final/metadata_review.json || true)
+          if [ -n "$CHANGES" ]; then
             git add automation_state.json assets/final/upload_history.json assets/final/metadata_review.json
             git commit -m "chore: persist automation state [skip ci]" || true
             git push origin HEAD:${BRANCH_NAME} || true
