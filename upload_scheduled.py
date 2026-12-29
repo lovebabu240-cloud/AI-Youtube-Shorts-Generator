@@ -21,7 +21,7 @@ from typing import Any, Dict, List
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, PROJECT_DIR)
 
-from modules.uploader import authenticate, upload_video, UploadOutcomeUncertain
+from modules.uploader import authenticate, upload_video, UploadOutcomeUncertain, _validate_video_file
 from modules.metadata_generator import generate_metadata_batch, load_metadata
 from modules.automation_budget import AutomationState
 
@@ -252,6 +252,7 @@ def get_pending_videos():
             continue
 
         quality_path = os.path.join(VIDEO_DIR, f"{video}.quality.json")
+        quality = {}
         if os.path.exists(quality_path):
             try:
                 with open(quality_path, "r", encoding="utf-8") as handle:
@@ -265,9 +266,35 @@ def get_pending_videos():
                 raise RuntimeError(
                     f"Quality report is invalid for {video}; refusing to publish."
                 )
-            if quality["status"] == "blocked_no_real_visuals":
-                log(f"⏭️ Skipping {video}: quality gate reports no real visual assets.")
-                continue
+
+        quality_status = quality.get("status", "")
+        if quality_status == "blocked_no_real_visuals":
+            log(f"⏭️ Skipping {video}: quality gate reports no real visual assets.")
+            continue
+        if str(quality_status).startswith("blocked_") and quality_status != "blocked_invalid_media":
+            log(f"⏭️ Skipping {video}: quality gate status is {quality_status}.")
+            continue
+
+        try:
+            _validate_video_file(os.path.join(VIDEO_DIR, video))
+        except Exception as exc:
+            quality.update({
+                "status": "blocked_invalid_media",
+                "video": video,
+                "reason": str(exc)[:500],
+                "checked_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+            })
+            _atomic_write_json(quality_path, quality)
+            log(f"⏭️ Skipping {video}: invalid or unreadable MP4 ({exc}).")
+            continue
+
+        if quality_status == "blocked_invalid_media":
+            # A previously damaged file may have been repaired manually or by
+            # a later artifact restore; revalidate and release it automatically.
+            quality["status"] = "passed"
+            quality.pop("reason", None)
+            quality["checked_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
+            _atomic_write_json(quality_path, quality)
 
         pending.append(video)
 
