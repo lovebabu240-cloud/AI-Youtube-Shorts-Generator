@@ -152,8 +152,17 @@ def _acquire_run_lock() -> bool:
 
 def _release_run_lock() -> None:
     try:
-        if os.path.exists(RUN_LOCK_FILE):
-            os.remove(RUN_LOCK_FILE)
+        if not os.path.exists(RUN_LOCK_FILE):
+            return
+
+        # Only remove a lock that is still owned by this process. If another
+        # process replaced it, leave that process's lock untouched.
+        lock_info = _read_run_lock()
+        if lock_info.get("pid") != os.getpid():
+            print("⚠️ Run lock ownership changed; leaving the lock untouched.")
+            return
+
+        os.remove(RUN_LOCK_FILE)
     except Exception as exc:
         print(f"⚠️ Could not clear run lock: {exc}")
 
