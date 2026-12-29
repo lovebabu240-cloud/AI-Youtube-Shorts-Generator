@@ -2,6 +2,8 @@ import asyncio
 import hashlib
 import json
 import tempfile
+import os
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -10,6 +12,7 @@ from modules import automation_budget
 from modules.brain import _metadata_cache_key
 import upload_scheduled
 import daily_pipeline
+import main as main_module
 from modules import publisher
 from modules import asset_manager
 from modules import uploader as api_uploader
@@ -590,6 +593,34 @@ class ReliabilityRegressionTests(unittest.TestCase):
             quality = json.loads(Path(str(video) + ".quality.json").read_text(encoding="utf-8"))
             self.assertEqual(quality["status"], "passed")
             self.assertNotIn("reason", quality)
+
+
+    def test_checkpoint_pruning_keeps_recent_state_and_respects_active_lock(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            checkpoint_dir = Path(temp_dir) / "checkpoints"
+            checkpoint_dir.mkdir()
+            lock_path = checkpoint_dir / ".run.lock"
+            old_checkpoint = checkpoint_dir / ("a" * 16 + ".json")
+            recent_checkpoint = checkpoint_dir / ("b" * 16 + ".json")
+            old_checkpoint.write_text("{}", encoding="utf-8")
+            recent_checkpoint.write_text("{}", encoding="utf-8")
+
+            old_time = time.time() - (3 * 24 * 60 * 60)
+            os.utime(old_checkpoint, (old_time, old_time))
+
+            with patch.object(main_module, "CHECKPOINT_DIR", str(checkpoint_dir)), patch.object(
+                main_module, "RUN_LOCK_FILE", str(lock_path)
+            ):
+                main_module._prune_checkpoint_files(max_age_days=1, max_files=10)
+                self.assertFalse(old_checkpoint.exists())
+                self.assertTrue(recent_checkpoint.exists())
+
+                old_during_lock = checkpoint_dir / ("c" * 16 + ".json")
+                old_during_lock.write_text("{}", encoding="utf-8")
+                os.utime(old_during_lock, (old_time, old_time))
+                lock_path.write_text(str(os.getpid()), encoding="utf-8")
+                main_module._prune_checkpoint_files(max_age_days=1, max_files=10)
+                self.assertTrue(old_during_lock.exists())
 
 
 if __name__ == "__main__":
