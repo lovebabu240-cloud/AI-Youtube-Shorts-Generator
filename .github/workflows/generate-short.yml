@@ -249,7 +249,7 @@ jobs:
           retention-days: 14
 
       - name: Mark pending artifact migration complete
-        if: ${{ always() && (steps.restore_pending.outcome == 'success' || steps.previous_pending.outputs.run_id == '') }}
+        if: ${{ always() && steps.previous_pending.outcome == 'success' && (steps.restore_pending.outcome == 'success' || steps.previous_pending.outputs.run_id == '') }}
         run: touch .pending-artifact-migration-v1
 
       - name: Persist automation reliability state
