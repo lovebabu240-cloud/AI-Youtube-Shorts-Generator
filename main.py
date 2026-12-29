@@ -407,7 +407,8 @@ def preflight(args=None):
 
 
 def build_output_name(prefix="short"):
-    return f"{prefix}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.mp4"
+    # Microseconds prevent fast batch runs from overwriting one another.
+    return f"{prefix}_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.mp4"
 
 
 def _state_summary_from_script(script_data):
