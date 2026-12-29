@@ -153,6 +153,25 @@ class ReliabilityRegressionTests(unittest.TestCase):
             ):
                 self.assertEqual(daily_pipeline._list_blocked_videos(), {video})
 
+    def test_unresolved_uploads_reduce_available_publish_slots(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            uncertain_path = Path(temp_dir) / "upload_uncertain.json"
+            uncertain_path.write_text(
+                json.dumps([
+                    {"filename": "one.mp4", "status": "uncertain"},
+                    {"filename": "two.mp4", "status": "in_progress"},
+                ]),
+                encoding="utf-8",
+            )
+            state = automation_budget.AutomationState(
+                cycle_key=automation_budget._cycle_key(),
+                max_videos=5,
+                published_today=1,
+            )
+
+            with patch.object(daily_pipeline, "UNCERTAIN_FILE", str(uncertain_path)):
+                self.assertEqual(daily_pipeline._available_publish_slots(state), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
