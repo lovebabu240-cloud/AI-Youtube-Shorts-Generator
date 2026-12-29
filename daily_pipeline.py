@@ -445,6 +445,27 @@ async def run_daily_pipeline(count: int = 2, generate_only: bool = False, upload
         )
         return 1 if nothing_failed else 0
 
+    # Validate generation prerequisites before charging the planned attempt budget.
+    # A preflight rejection means no generation attempt actually started.
+    try:
+        preflight_args = parse_main_args(["--check"])
+        preflight_exit_code = await main_async(preflight_args)
+    except Exception as exc:
+        preflight_exit_code = 1
+        log(f"❌ Geração bloqueada antes do início: falha no preflight: {exc}")
+
+    if preflight_exit_code != 0:
+        _write_health_report(
+            "generation_preflight_failed",
+            state,
+            check_type="generate_only" if generate_only else "pipeline",
+            pending_before=pending_before,
+            generation_exit_code=1,
+            error="Generation preflight failed; no generation quota was consumed.",
+        )
+        log("⚠️ Pré-requisitos de geração ausentes; nenhuma tentativa foi contabilizada.")
+        return 1
+
     generation_exit_code = 0
     if not upload_only:
         log(f"\n🎬 [ETAPA 1/3] Gerando até {generation_count} novo(s) vídeo(s) [{lang}] com IA...")
