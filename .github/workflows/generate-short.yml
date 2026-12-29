@@ -125,3 +125,34 @@ jobs:
             assets/final/automation_health.json
           if-no-files-found: warn
           retention-days: 14
+
+      - name: Persist automation reliability state
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          for path in \
+            automation_state.json \
+            assets/final/upload_history.json \
+            assets/final/upload_uncertain.json \
+            assets/final/automation_run_report.json \
+            assets/final/automation_health.json \
+            assets/upload_ledger.json; do
+            if [ -f "$path" ]; then
+              git add -f "$path"
+            fi
+          done
+
+          for path in assets/final/*.mp4.quality.json; do
+            if [ -f "$path" ]; then
+              git add -f "$path"
+            fi
+          done
+
+          if ! git diff --cached --quiet; then
+            git commit -m "[skip ci] Persist upload safety and quality state"
+            git push origin HEAD:Main
+          else
+            echo "No automation reliability state changes to persist."
+          fi
