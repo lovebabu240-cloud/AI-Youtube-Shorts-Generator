@@ -55,7 +55,14 @@ class AssetManager:
     def _ensure_placeholder_clip(self, duration: float = 8.0):
         """Create a reusable black fallback clip if stock footage is unavailable."""
         if os.path.exists(self.placeholder_path):
-            return self.placeholder_path
+            if self._is_usable_video_file(self.placeholder_path):
+                return self.placeholder_path
+            print("      ⚠️ Cached fallback placeholder is invalid. Regenerating.")
+            try:
+                os.remove(self.placeholder_path)
+            except OSError as exc:
+                print(f"      ❌ Could not remove invalid fallback placeholder: {exc}")
+                return None
 
         try:
             source = ffmpeg.input(
@@ -72,6 +79,12 @@ class AssetManager:
                 )
                 .run(overwrite_output=True, quiet=True)
             )
+            if not self._is_usable_video_file(self.placeholder_path):
+                try:
+                    os.remove(self.placeholder_path)
+                except OSError:
+                    pass
+                raise ValueError("Generated fallback placeholder failed video validation")
             return self.placeholder_path
         except Exception as e:
             print(f"      ⚠️ Could not create fallback placeholder clip: {e}")
