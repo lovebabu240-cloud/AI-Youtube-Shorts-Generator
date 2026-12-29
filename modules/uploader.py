@@ -267,6 +267,14 @@ def _resumable_upload(request, video_path):
             print(f"   ⚠️  Erro de rede ({type(e).__name__}). Tentando novamente em {sleep_time:.1f}s...")
             time.sleep(sleep_time)
 
+        except Exception as e:
+            # Unknown client/transport errors after the resumable session starts
+            # are not proof of rejection. Preserve the reservation to prevent
+            # a second fresh upload from duplicating a completed remote video.
+            raise UploadOutcomeUncertain(
+                f"Unclassified resumable upload error ({type(e).__name__}); remote result is unknown."
+            ) from e
+
     return response
 
 
