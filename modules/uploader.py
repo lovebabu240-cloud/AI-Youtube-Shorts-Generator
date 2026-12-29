@@ -81,6 +81,13 @@ def authenticate():
         print(f"❌ Credenciais headless incompletas: {', '.join(missing)}")
         return None
 
+    if not any(configured) and (
+        os.getenv("GITHUB_ACTIONS", "").lower() == "true"
+        or os.getenv("CI", "").lower() == "true"
+    ):
+        print("❌ YouTube refresh-token credentials are required for headless/CI uploads.")
+        return None
+
     if all(configured):
         try:
             creds = Credentials(
