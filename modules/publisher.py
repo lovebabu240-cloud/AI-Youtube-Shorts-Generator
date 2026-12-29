@@ -46,7 +46,58 @@ def _save_ledger(data: dict) -> None:
     temp_path = f"{UPLOAD_LEDGER_PATH}.tmp"
     with open(temp_path, "w", encoding="utf-8") as handle:
         json.dump(data, handle, ensure_ascii=False, indent=2)
+        handle.flush()
+        os.fsync(handle.fileno())
     os.replace(temp_path, UPLOAD_LEDGER_PATH)
+
+
+def _persist_ledger_reservation() -> None:
+    """Push a direct-upload reservation before network transfer in GitHub Actions."""
+    if os.getenv("GITHUB_ACTIONS", "").lower() != "true":
+        return
+
+    project_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    relative_path = os.path.relpath(UPLOAD_LEDGER_PATH, project_dir)
+    branch = os.getenv("GITHUB_REF_NAME") or "Main"
+    env = os.environ.copy()
+    env.setdefault("GIT_TERMINAL_PROMPT", "0")
+
+    subprocess.run(
+        ["git", "add", "-f", "--", relative_path],
+        cwd=project_dir,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    staged = subprocess.run(
+        ["git", "diff", "--cached", "--quiet", "--", relative_path],
+        cwd=project_dir,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    if staged.returncode == 0:
+        return
+    if staged.returncode != 1:
+        raise RuntimeError(f"Could not inspect staged direct-upload reservation: {staged.stderr}")
+
+    subprocess.run(
+        ["git", "commit", "-m", "chore: reserve direct YouTube upload [skip ci]", "--", relative_path],
+        cwd=project_dir,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    subprocess.run(
+        ["git", "push", "origin", f"HEAD:{branch}"],
+        cwd=project_dir,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
 
 
 def _file_hash(path: str) -> str:
@@ -186,6 +237,13 @@ class YouTubeUploader:
             "started_at": datetime.now(timezone.utc).isoformat(),
         }
         _save_ledger(ledger)
+        try:
+            _persist_ledger_reservation()
+        except Exception:
+            # No remote upload should begin unless the reservation is durable.
+            ledger.pop(file_hash, None)
+            _save_ledger(ledger)
+            raise
 
         response = None
         errors = 0
