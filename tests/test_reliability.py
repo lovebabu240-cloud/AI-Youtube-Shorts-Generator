@@ -380,5 +380,18 @@ class ReliabilityRegressionTests(unittest.TestCase):
             get.assert_not_called()
 
 
+    def test_generation_quota_charges_attempted_runs_not_successful_files(self):
+        state = automation_budget.AutomationState(
+            cycle_key=automation_budget._cycle_key(),
+            max_generation_attempts=5,
+            generated_attempts_today=0,
+        )
+        with patch.object(daily_pipeline, "_list_final_videos", return_value={"new.mp4"}):
+            new_files = daily_pipeline._record_generated(state, set(), attempted_count=3)
+
+        self.assertEqual(new_files, 1)
+        self.assertEqual(state.generated_attempts_today, 3)
+
+
 if __name__ == "__main__":
     unittest.main()
