@@ -103,6 +103,15 @@ class ReliabilityRegressionTests(unittest.TestCase):
         self.assertIn("Strictly in ENGLISH", prompt)
         self.assertIn('"id": 1', prompt)
 
+    def test_generation_preflight_fails_fast_without_pexels_key(self):
+        args = type("Args", (), {"upload": False})()
+        with patch.dict(os.environ, {}, clear=True), patch.object(
+            main_module.shutil, "which", return_value="/usr/bin/tool"
+        ):
+            problems = main_module.preflight(args)
+
+        self.assertTrue(any("PEXELS_API_KEY is required for video generation" in item for item in problems))
+
     def test_corrupt_upload_history_blocks_publishing(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             history_path = Path(temp_dir) / "upload_history.json"
