@@ -1,11 +1,11 @@
 {
-  "timestamp": "2026-12-29T19:46:28",
+  "timestamp": "2026-12-29T20:38:51",
   "status": "upload_preflight_failed",
   "phase_status": "upload_preflight_failed",
-  "run_id": "52599675651",
+  "run_id": "52608934939",
   "phase_history": [
     {
-      "timestamp": "2026-12-29T19:46:27",
+      "timestamp": "2026-12-29T20:38:50",
       "status": "degraded",
       "check_type": "self_check",
       "exit_code": null,
