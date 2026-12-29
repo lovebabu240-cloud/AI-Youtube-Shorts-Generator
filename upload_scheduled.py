@@ -185,7 +185,10 @@ def _persist_upload_reservation() -> None:
 
     subprocess.run(
         [
-            "git", "commit", "-m",
+            "git",
+            "-c", "user.name=github-actions[bot]",
+            "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com",
+            "commit", "-m",
             f"[skip ci] Reserve upload attempt on {os.path.basename(relative_path)}",
             "--", relative_path,
         ],
