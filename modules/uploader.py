@@ -7,9 +7,12 @@ import os
 import time
 import random
 import pickle
+import json
+import subprocess
 
 from google_auth_oauthlib.flow import InstalledAppFlow
 from google.auth.transport.requests import Request
+from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 from googleapiclient.errors import HttpError
@@ -17,6 +20,34 @@ from googleapiclient.errors import HttpError
 
 # Escopos necessários para upload no YouTube
 SCOPES = ['https://www.googleapis.com/auth/youtube.upload']
+TOKEN_URI = "https://oauth2.googleapis.com/token"
+
+
+def _validate_video_file(video_path):
+    """Refuse uploads unless ffprobe confirms a valid MP4 with audio and video."""
+    if not os.path.isfile(video_path):
+        raise FileNotFoundError(f"Video file not found: {video_path}")
+    if os.path.getsize(video_path) <= 0:
+        raise ValueError(f"Video file is empty: {video_path}")
+
+    result = subprocess.run(
+        [
+            "ffprobe", "-v", "error",
+            "-show_streams", "-show_format",
+            "-of", "json", video_path,
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    payload = json.loads(result.stdout or "{}")
+    streams = payload.get("streams") or []
+    has_video = any(stream.get("codec_type") == "video" for stream in streams)
+    has_audio = any(stream.get("codec_type") == "audio" for stream in streams)
+    duration = float((payload.get("format") or {}).get("duration") or 0)
+    if not has_video or not has_audio or duration <= 0:
+        raise ValueError("ffprobe did not find positive duration plus audio and video streams")
+
 
 # Caminhos padrão para os arquivos de credenciais
 CLIENT_SECRETS_FILE = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'client_secrets.json')
@@ -29,6 +60,33 @@ CHUNK_SIZE = 1024 * 1024  # 1MB - deve ser múltiplo de 256KB
 
 
 def authenticate():
+    """
+    Prefer non-interactive refresh-token authentication for scheduled/headless runs.
+    Retain the desktop OAuth flow only for local setup when environment credentials
+    are not configured.
+    """
+    client_id = os.getenv("YOUTUBE_CLIENT_ID")
+    client_secret = os.getenv("YOUTUBE_CLIENT_SECRET")
+    refresh_token = os.getenv("YOUTUBE_REFRESH_TOKEN")
+
+    if client_id and client_secret and refresh_token:
+        try:
+            creds = Credentials(
+                token=None,
+                refresh_token=refresh_token,
+                client_id=client_id,
+                client_secret=client_secret,
+                token_uri=TOKEN_URI,
+                scopes=SCOPES,
+            )
+            creds.refresh(Request())
+            youtube = build("youtube", "v3", credentials=creds, cache_discovery=False)
+            print("✅ Autenticado com refresh token (modo headless).")
+            return youtube
+        except Exception as exc:
+            print(f"❌ Falha na autenticação por refresh token: {exc}")
+            return None
+
     """
     Autentica o usuário usando OAuth2 (fluxo para aplicações desktop).
     Salva o token em 'token.pickle' para reutilização.
@@ -188,9 +246,10 @@ def upload_video(youtube, video_path, title, description, tags,
     Returns:
         Resposta da API com os dados do vídeo enviado, ou None em caso de falha.
     """
-    if not os.path.exists(video_path):
-        print(f"   ❌ Arquivo não encontrado: {video_path}")
-        return None
+    try:
+        _validate_video_file(video_path)
+    except Exception as exc:
+        raise RuntimeError(f"Upload bloqueado: vídeo inválido ({exc})") from exc
 
     # Garante que #Shorts está na descrição para classificação como Short
     if "#Shorts" not in description:
