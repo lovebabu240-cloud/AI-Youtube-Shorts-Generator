@@ -1,128 +1,211 @@
 import os
-import requests
 import random
+import time
+from typing import Optional, Tuple
+
+import requests
 from dotenv import load_dotenv
+
+
+MAX_SEARCH_RETRIES = 3
+MAX_DOWNLOAD_RETRIES = 3
+BACKOFF_BASE_SECONDS = 1.5
+
 
 class AssetManager:
     def __init__(self):
         load_dotenv()
         self.api_key = os.getenv("PEXELS_API_KEY")
         if not self.api_key:
-            raise RuntimeError("PEXELS_API_KEY is not set. Create a .env file or set the environment variable before running.")
+            raise RuntimeError(
+                "PEXELS_API_KEY is not set. Create a .env file or set the environment variable before running."
+            )
         self.base_url = "https://api.pexels.com/videos/search"
-        self.headers = {
-            "Authorization": self.api_key
-        }
-        
+        self.headers = {"Authorization": self.api_key}
+
         # Ensure download directory exists
         self.assets_dir = os.path.join(os.getcwd(), "assets", "video_clips")
         os.makedirs(self.assets_dir, exist_ok=True)
 
-    def search_video(self, query, duration_min=4):
+    @staticmethod
+    def _backoff_delay(attempt: int) -> float:
+        return (BACKOFF_BASE_SECONDS ** attempt) + random.uniform(0, 0.5)
+
+    @staticmethod
+    def _choose_video_file(video_files):
+        """Pick the largest usable file from a Pexels video payload."""
+        usable = []
+        for video_file in video_files or []:
+            if not isinstance(video_file, dict):
+                continue
+            link = video_file.get("link")
+            if not link:
+                continue
+            width = video_file.get("width") or 0
+            height = video_file.get("height") or 0
+            usable.append((width * height, link))
+
+        if not usable:
+            return None
+
+        usable.sort(key=lambda item: item[0], reverse=True)
+        return usable[0][1]
+
+    def search_video(self, query, duration_min=4, _depth=0):
         """
         Searches Pexels for a portrait video matching the query.
         Returns the download URL or None.
         """
+        if not query:
+            return None
+
+        query = str(query).strip()
+        if not query:
+            return None
+
         print(f"   🔍 Searching Pexels for: '{query}'...")
-        
+
         params = {
             "query": query,
-            "per_page": 5,        # Fetch top 5 results to pick from
+            "per_page": 5,
             "orientation": "portrait",
-            "size": "medium"      # 'medium' is usually HD ready, saves bandwidth
+            "size": "medium",
         }
-        
-        try:
-            response = requests.get(self.base_url, headers=self.headers, params=params, timeout=10)
-            if response.status_code != 200:
-                print(f"      ⚠️ API Error: {response.status_code}")
-                return None
-                
-            data = response.json()
-            
-            if not data.get('videos'):
-                # Retry strategy: Simplify query if complex query fails
-                if " " in query:
-                    simple_query = query.split()[-1] # Try last word (usually the noun)
-                    print(f"      ⚠️ No results. Retrying with '{simple_query}'...")
-                    return self.search_video(simple_query)
-                return None
-            
-            # Filter logic: Prefer videos that aren't too short (at least 4 seconds)
-            valid_videos = [v for v in data['videos'] if v['duration'] >= duration_min]
-            
-            if not valid_videos:
-                valid_videos = data['videos'] # Fallback to whatever exists
-                
-            # Randomize selection
-            selected_video = random.choice(valid_videos)
-            
-            # Get best quality video file link
-            video_files = selected_video['video_files']
-            video_files.sort(key=lambda x: x['width'] * x['height'], reverse=True)
-            
-            download_link = video_files[0]['link']
-            return download_link
 
-        except Exception as e:
-            print(f"      ❌ Error searching Pexels: {e}")
-            return None
+        last_error = None
+        for attempt in range(MAX_SEARCH_RETRIES):
+            try:
+                response = requests.get(
+                    self.base_url,
+                    headers=self.headers,
+                    params=params,
+                    timeout=10,
+                )
+                if response.status_code != 200:
+                    last_error = f"API Error: {response.status_code}"
+                    print(f"      ⚠️ {last_error}")
+                    if response.status_code in {429, 500, 502, 503, 504} and attempt < MAX_SEARCH_RETRIES - 1:
+                        time.sleep(self._backoff_delay(attempt + 1))
+                        continue
+                    return None
+
+                data = response.json()
+                videos = data.get("videos") or []
+                if not videos:
+                    if _depth < 1 and " " in query:
+                        simple_query = query.split()[-1].strip()
+                        if simple_query and simple_query != query:
+                            print(f"      ⚠️ No results. Retrying with '{simple_query}'...")
+                            return self.search_video(simple_query, duration_min=duration_min, _depth=_depth + 1)
+                    return None
+
+                valid_videos = []
+                for video in videos:
+                    if not isinstance(video, dict):
+                        continue
+                    if (video.get("duration") or 0) >= duration_min:
+                        valid_videos.append(video)
+
+                if not valid_videos:
+                    valid_videos = [video for video in videos if isinstance(video, dict)]
+
+                if not valid_videos:
+                    return None
+
+                selected_video = random.choice(valid_videos)
+                download_link = self._choose_video_file(selected_video.get("video_files"))
+                if download_link:
+                    return download_link
+
+                last_error = "No usable video file link returned by Pexels"
+                print(f"      ⚠️ {last_error}")
+                return None
+
+            except (requests.RequestException, ValueError) as e:
+                last_error = str(e)
+                print(f"      ❌ Error searching Pexels (attempt {attempt + 1}/{MAX_SEARCH_RETRIES}): {e}")
+                if attempt < MAX_SEARCH_RETRIES - 1:
+                    time.sleep(self._backoff_delay(attempt + 1))
+                    continue
+                return None
+            except Exception as e:
+                last_error = str(e)
+                print(f"      ❌ Error searching Pexels: {e}")
+                return None
+
+        if last_error:
+            print(f"      ❌ Search exhausted: {last_error}")
+        return None
 
     def download_video(self, url, filename):
         """
         Downloads the video content to a local file.
+        Uses a temporary file so failed downloads do not leave corrupt partials.
         """
         save_path = os.path.join(self.assets_dir, filename)
-        
+        temp_path = f"{save_path}.part"
+
         # Caching strategy
         if os.path.exists(save_path):
             return save_path
 
-        try:
-            with requests.get(url, stream=True, timeout=15) as r:
-                r.raise_for_status()
-                with open(save_path, 'wb') as f:
-                    for chunk in r.iter_content(chunk_size=8192):
-                        f.write(chunk)
-            return save_path
-        except Exception as e:
-            print(f"      ❌ Error downloading {filename}: {e}")
-            return None
+        for attempt in range(MAX_DOWNLOAD_RETRIES):
+            try:
+                with requests.get(url, stream=True, timeout=15) as r:
+                    r.raise_for_status()
+                    with open(temp_path, 'wb') as f:
+                        for chunk in r.iter_content(chunk_size=8192):
+                            if chunk:
+                                f.write(chunk)
+                os.replace(temp_path, save_path)
+                return save_path
+            except Exception as e:
+                print(f"      ❌ Error downloading {filename} (attempt {attempt + 1}/{MAX_DOWNLOAD_RETRIES}): {e}")
+                try:
+                    if os.path.exists(temp_path):
+                        os.remove(temp_path)
+                except OSError:
+                    pass
+                if attempt < MAX_DOWNLOAD_RETRIES - 1:
+                    time.sleep(self._backoff_delay(attempt + 1))
+                    continue
+                return None
+
+        return None
 
     def get_videos(self, script_data):
         """
-        NEW LOGIC: Downloads TWO videos per scene (A and B).
+        Downloads TWO videos per scene (A and B).
         Returns a list of tuples: [(path_a, path_b), (path_a, path_b), ...]
         """
         print("🎥 Starting Double-Feature Video Download...")
         video_pairs = []
 
         for scene in script_data:
-            scene_id = scene['id']
-            
+            if not isinstance(scene, dict):
+                print("   ❌ Skipping invalid scene payload.")
+                video_pairs.append(None)
+                continue
+
+            scene_id = scene.get('id', len(video_pairs) + 1)
+
             # 1. Get Search Terms
-            # Fallback to 'keywords' if visual_1/2 don't exist (compatibility mode)
-            query_a = scene.get('visual_1', scene.get('keywords', 'abstract'))
-            query_b = scene.get('visual_2', query_a) # Use A if B is missing
-            
+            query_a = scene.get('visual_1') or scene.get('keywords') or 'abstract'
+            query_b = scene.get('visual_2') or query_a
+
             # 2. Search & Download Clip A
             url_a = self.search_video(query_a)
-            path_a = None
-            if url_a:
-                path_a = self.download_video(url_a, f"scene_{scene_id}_a.mp4")
-            
+            path_a = self.download_video(url_a, f"scene_{scene_id}_a.mp4") if url_a else None
+
             # 3. Search & Download Clip B
             url_b = self.search_video(query_b)
-            path_b = None
-            if url_b:
-                path_b = self.download_video(url_b, f"scene_{scene_id}_b.mp4")
-            
+            path_b = self.download_video(url_b, f"scene_{scene_id}_b.mp4") if url_b else None
+
             # 4. Fallback Logic (Self-Healing)
-            # If B fails, use A twice. If A fails, use B twice.
-            if not path_a and path_b: 
+            if not path_a and path_b:
                 path_a = path_b
                 print(f"      ⚠️ Scene {scene_id} Clip A missing. Using Clip B for both.")
-            if not path_b and path_a: 
+            if not path_b and path_a:
                 path_b = path_a
                 print(f"      ⚠️ Scene {scene_id} Clip B missing. Using Clip A for both.")
 
@@ -136,18 +219,19 @@ class AssetManager:
 
         return video_pairs
 
+
 # --- TESTING ---
 if __name__ == "__main__":
     manager = AssetManager()
-    
+
     # Test with new dual-visual format
     test_script = [
         {
-            "id": 1, 
-            "visual_1": "cyberpunk city neon", 
-            "visual_2": "hacker typing computer"
+            "id": 1,
+            "visual_1": "cyberpunk city neon",
+            "visual_2": "hacker typing computer",
         }
     ]
-    
+
     results = manager.get_videos(test_script)
     print("🎥 Assets Downloaded:", results)
