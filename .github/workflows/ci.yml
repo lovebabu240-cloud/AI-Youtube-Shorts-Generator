@@ -45,6 +45,32 @@ jobs:
               print(f"Validated {workflow_file}")
           PY
 
+      - name: Syntax-check embedded GitHub Actions scripts
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import yaml
+
+          output = Path("/tmp/github-action-scripts")
+          output.mkdir(parents=True, exist_ok=True)
+          index = 0
+          for workflow_path in Path(".github/workflows").glob("*.y*ml"):
+              workflow = yaml.load(workflow_path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+              for job in (workflow.get("jobs") or {}).values():
+                  for step in job.get("steps", []):
+                      if str(step.get("uses", "")).startswith("actions/github-script@"):
+                          script = (step.get("with") or {}).get("script", "")
+                          if script:
+                              (output / f"script-{index}.js").write_text(script, encoding="utf-8")
+                              index += 1
+          print(f"Extracted {index} embedded JavaScript script(s).")
+          PY
+
+          for script in /tmp/github-action-scripts/*.js; do
+            [ -f "$script" ] || continue
+            node --check "$script"
+          done
+
       - name: Compile Python sources
         run: python -m compileall -q main.py daily_pipeline.py upload_scheduled.py modules
 
