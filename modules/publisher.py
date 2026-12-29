@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import subprocess
 import time
 from datetime import datetime, timezone
 
@@ -47,6 +48,28 @@ def _file_hash(path: str) -> str:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _probe_video(path: str) -> dict:
+    """Return ffprobe metadata for a local MP4, or raise on invalid media."""
+    cmd = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-print_format",
+        "json",
+        "-show_streams",
+        "-show_format",
+        path,
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+    payload = json.loads(result.stdout or "{}")
+    streams = payload.get("streams") or []
+    if not streams:
+        raise RuntimeError("ffprobe found no streams in the rendered video")
+    if not any(stream.get("codec_type") == "video" for stream in streams):
+        raise RuntimeError("ffprobe found no video stream in the rendered video")
+    return payload
 
 
 class YouTubeUploader:
@@ -100,6 +123,11 @@ class YouTubeUploader:
 
         if os.path.getsize(video_path) <= 0:
             raise RuntimeError(f"Upload skipped: {video_path} is empty.")
+
+        try:
+            _probe_video(video_path)
+        except Exception as exc:
+            raise RuntimeError(f"Upload skipped: {video_path} failed integrity check ({exc}).") from exc
 
         # YouTube truncates past these limits, so trim deliberately instead.
         title = title[:100]
