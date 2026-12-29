@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import sys
+import subprocess
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
@@ -200,7 +201,34 @@ def _is_valid_rendered_scenes(value: Any, expected_count: int, composer: Compose
 
 
 def _is_valid_final_path(value: Any) -> bool:
-    return isinstance(value, str) and os.path.exists(value) and os.path.getsize(value) > 0
+    """Require a non-empty, probeable MP4 containing both video and audio."""
+    if not isinstance(value, str) or not os.path.isfile(value):
+        return False
+
+    try:
+        if os.path.getsize(value) <= 0:
+            return False
+        result = subprocess.run(
+            [
+                "ffprobe",
+                "-v", "error",
+                "-show_streams",
+                "-show_format",
+                "-of", "json",
+                value,
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        payload = json.loads(result.stdout or "{}")
+        streams = payload.get("streams") or []
+        has_video = any(stream.get("codec_type") == "video" for stream in streams)
+        has_audio = any(stream.get("codec_type") == "audio" for stream in streams)
+        duration = float((payload.get("format") or {}).get("duration") or 0)
+        return has_video and has_audio and duration > 0
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError, json.JSONDecodeError):
+        return False
 
 
 def _load_state(signature: str) -> Dict[str, Any]:
@@ -442,6 +470,11 @@ async def generate_one(args, run_index: int = 0):
     if not final_path or not os.path.exists(final_path):
         try:
             final_path = composer.concatenate_with_transitions(final_scene_paths, output_name)
+            if not _is_valid_final_path(final_path):
+                raise RuntimeError(
+                    "Final render failed ffprobe validation: expected a valid file "
+                    "with positive duration and both video and audio streams."
+                )
             state["final_path"] = final_path
             state["status"] = "rendered"
             _save_state(signature, state)
