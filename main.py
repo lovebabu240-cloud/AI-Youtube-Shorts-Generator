@@ -467,7 +467,7 @@ async def generate_one(args, run_index: int = 0):
         _save_state(signature, state)
 
     final_path = state.get("final_path")
-    if not final_path or not os.path.exists(final_path):
+    if not _is_valid_final_path(final_path):
         try:
             final_path = composer.concatenate_with_transitions(final_scene_paths, output_name)
             if not _is_valid_final_path(final_path):
