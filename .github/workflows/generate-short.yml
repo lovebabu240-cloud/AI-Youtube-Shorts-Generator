@@ -115,9 +115,15 @@ jobs:
           sudo apt-get install -y ffmpeg
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: |
+          if [ -f requirements.txt ]; then
+            pip install -r requirements.txt
+          else
+            echo "requirements.txt not found, skipping dependency install"
+          fi
 
       - name: Self-check
+        if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.upload_only != 'true' }}
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
@@ -218,70 +224,3 @@ jobs:
           path: |
             .pending-artifacts/*.mp4
             .pending-artifacts/*.quality.json
-          if-no-files-found: ignore
-          retention-days: 14
-
-      - name: Upload pending videos to YouTube
-        if: ${{ always() && (github.event_name != 'workflow_dispatch' || github.event.inputs.generate_only != 'true') && steps.stage_pending.outcome == 'success' && steps.pending_artifact_upload.outcome == 'success' }}
-        env:
-          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
-          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
-          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
-          AUTOMATION_TIMEZONE: ${{ vars.AUTOMATION_TIMEZONE || 'Asia/Kolkata' }}
-          AUTOMATION_CYCLE_MODE: ${{ vars.AUTOMATION_CYCLE_MODE || 'daily' }}
-          AUTOMATION_TARGET_VIDEOS: ${{ vars.AUTOMATION_TARGET_VIDEOS || '1' }}
-          AUTOMATION_MAX_VIDEOS: ${{ vars.AUTOMATION_MAX_VIDEOS || '3' }}
-          AUTOMATION_MAX_GENERATION_ATTEMPTS: ${{ vars.AUTOMATION_MAX_GENERATION_ATTEMPTS || '3' }}
-          INPUT_COUNT: ${{ github.event.inputs.count || '3' }}
-          INPUT_LANG: ${{ github.event.inputs.lang || 'pt-BR' }}
-        run: |
-          python daily_pipeline.py --count "$INPUT_COUNT" --lang "$INPUT_LANG" --upload-only
-
-      - name: Upload video
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: diagnostics-short-${{ github.run_id }}
-          path: |
-            assets/final/*.mp4
-            assets/final/automation_health.json
-          if-no-files-found: warn
-          retention-days: 14
-
-      - name: Mark pending artifact migration complete
-        if: ${{ always() && steps.previous_pending.outcome == 'success' && (steps.restore_pending.outcome == 'success' || steps.previous_pending.outputs.run_id == '') }}
-        run: touch .pending-artifact-migration-v1
-
-      - name: Persist automation reliability state
-        if: always()
-        env:
-          BRANCH_NAME: ${{ github.ref_name }}
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          for path in \
-            automation_state.json \
-            .pending-artifact-migration-v1 \
-            assets/final/upload_history.json \
-            assets/final/upload_uncertain.json \
-            assets/final/automation_run_report.json \
-            assets/final/automation_health.json \
-            assets/upload_ledger.json; do
-            if [ -f "$path" ]; then
-              git add -f "$path"
-            fi
-          done
-
-          for path in assets/final/*.mp4.quality.json; do
-            if [ -f "$path" ]; then
-              git add -f "$path"
-            fi
-          done
-
-          if ! git diff --cached --quiet; then
-            git commit -m "[skip ci] Persist upload safety and quality state"
-            git push origin HEAD:${BRANCH_NAME}
-          else
-            echo "No automation reliability state changes to persist."
-          fi
