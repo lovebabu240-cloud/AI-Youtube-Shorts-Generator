@@ -333,6 +333,7 @@ This project is open-source. Feel free to modify and build your own automation e
 ## Reliability safeguards
 
 - New renders receive a sidecar file named `<video>.mp4.quality.json`. A status of `blocked_no_real_visuals` means every scene used placeholder visuals; the scheduled uploader intentionally skips that video rather than publishing a black-screen Short. Restore the stock-media configuration and generate a fresh video to replace it.
+- Files that fail FFprobe validation are marked `blocked_invalid_media` and excluded from automatic publishing. The scheduler checks them again on later runs and releases the block if the MP4 has been repaired.
 - `assets/final/upload_uncertain.json` records uploads where YouTube may have accepted the video but the client did not receive confirmation, including a process interrupted mid-upload. These entries are excluded from automatic retries to avoid duplicate posts. Check YouTube Studio before clearing an entry. If the video is already published, add its filename and video ID to `upload_history.json`; only remove the uncertain entry after reconciling the outcome.
 - `assets/final/upload_history.json` contains confirmed successful uploads. Corrupt history or uncertainty ledgers deliberately stop automatic publishing rather than treating every video as new.
 - `assets/upload_ledger.json` protects the direct `main.py --upload` route with content hashes and in-progress states. An unresolved hash is intentionally blocked from automatic re-upload until its YouTube outcome is reconciled.
