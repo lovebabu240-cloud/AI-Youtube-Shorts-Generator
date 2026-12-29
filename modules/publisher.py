@@ -84,7 +84,12 @@ def _persist_ledger_reservation() -> None:
         raise RuntimeError(f"Could not inspect staged direct-upload reservation: {staged.stderr}")
 
     subprocess.run(
-        ["git", "commit", "-m", "chore: reserve direct YouTube upload [skip ci]", "--", relative_path],
+        [
+            "git",
+            "-c", "user.name=github-actions[bot]",
+            "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com",
+            "commit", "-m", "chore: reserve direct YouTube upload [skip ci]", "--", relative_path,
+        ],
         cwd=project_dir,
         env=env,
         check=True,
