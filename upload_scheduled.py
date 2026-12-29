@@ -32,8 +32,6 @@ REPORT_FILE = os.path.join(VIDEO_DIR, "automation_run_report.json")
 SCHEDULE_LOG = os.path.join(PROJECT_DIR, "upload_schedule.log")
 DEFAULT_VIDEOS_PER_DAY = 2
 DELAY_BETWEEN_UPLOADS = 120  # 2 minutos entre cada vídeo
-MAX_UPLOAD_ATTEMPTS = 2
-UPLOAD_RETRY_SLEEP_SECONDS = 4
 
 
 def log(msg):
@@ -53,14 +51,32 @@ def _atomic_write_json(path: str, data: Any) -> None:
 
 
 def load_history():
-    if os.path.exists(HISTORY_FILE):
-        try:
-            with open(HISTORY_FILE, 'r', encoding='utf-8') as f:
-                data = json.load(f)
-                return data if isinstance(data, list) else []
-        except (json.JSONDecodeError, IOError):
-            return []
-    return []
+    if not os.path.exists(HISTORY_FILE):
+        return []
+
+    try:
+        with open(HISTORY_FILE, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+    except (json.JSONDecodeError, OSError) as exc:
+        raise RuntimeError(
+            f"Upload history is unreadable ({HISTORY_FILE}); refusing uploads to prevent duplicates."
+        ) from exc
+
+    if not isinstance(data, list):
+        raise RuntimeError(
+            f"Upload history has an invalid format ({HISTORY_FILE}); refusing uploads to prevent duplicates."
+        )
+
+    for index, entry in enumerate(data):
+        if isinstance(entry, str) and entry.strip():
+            continue
+        if isinstance(entry, dict) and isinstance(entry.get("filename"), str) and entry["filename"].strip():
+            continue
+        raise RuntimeError(
+            f"Upload history entry {index} is invalid ({HISTORY_FILE}); refusing uploads to prevent duplicates."
+        )
+
+    return data
 
 
 def save_history(history):
@@ -113,30 +129,27 @@ def _find_metadata_for_video(metadata_list: List[Dict[str, Any]], video: str) ->
 
 
 def _upload_with_retry(youtube, video_path: str, meta: Dict[str, Any], lang_code: str):
-    last_error = None
-    for attempt in range(1, MAX_UPLOAD_ATTEMPTS + 1):
-        try:
-            response = upload_video(
-                youtube=youtube,
-                video_path=video_path,
-                title=meta.get('title'),
-                description=meta.get('description'),
-                tags=meta.get('tags', []),
-                privacy='public',
-                default_language=lang_code,
-                default_audio_language=lang_code
-            )
-            if response:
-                return response, None
-            last_error = "Upload returned no response"
-        except Exception as e:
-            last_error = str(e)
-
-        if attempt < MAX_UPLOAD_ATTEMPTS:
-            log(f"   ⚠️ Upload falhou (tentativa {attempt}/{MAX_UPLOAD_ATTEMPTS}). Tentando novamente em {UPLOAD_RETRY_SLEEP_SECONDS}s...")
-            time.sleep(UPLOAD_RETRY_SLEEP_SECONDS)
-
-    return None, last_error
+    """
+    Perform one upload-session attempt. The underlying uploader already retries
+    transient 5xx/network failures on the same resumable session. Starting a
+    second fresh session after an ambiguous failure can duplicate a published video.
+    """
+    try:
+        response = upload_video(
+            youtube=youtube,
+            video_path=video_path,
+            title=meta.get('title'),
+            description=meta.get('description'),
+            tags=meta.get('tags', []),
+            privacy='public',
+            default_language=lang_code,
+            default_audio_language=lang_code
+        )
+        if response:
+            return response, None
+        return None, "Upload returned no response"
+    except Exception as exc:
+        return None, str(exc)
 
 
 def upload_batch(count=DEFAULT_VIDEOS_PER_DAY):
