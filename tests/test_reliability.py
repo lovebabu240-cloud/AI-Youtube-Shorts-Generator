@@ -149,19 +149,27 @@ class ReliabilityRegressionTests(unittest.TestCase):
         self.assertTrue(error.startswith("UNCERTAIN::"))
 
 
-    def test_daily_pipeline_counts_blocked_quality_reports(self):
+    def test_daily_pipeline_counts_all_blocked_quality_reports(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             video_dir = Path(temp_dir)
-            video = "blocked.mp4"
-            Path(str(video_dir / video) + ".quality.json").write_text(
+            placeholder_video = "blocked.mp4"
+            invalid_video = "damaged.mp4"
+            Path(str(video_dir / placeholder_video) + ".quality.json").write_text(
                 json.dumps({"status": "blocked_no_real_visuals"}),
+                encoding="utf-8",
+            )
+            Path(str(video_dir / invalid_video) + ".quality.json").write_text(
+                json.dumps({"status": "blocked_invalid_media"}),
                 encoding="utf-8",
             )
 
             with patch.object(daily_pipeline, "FINAL_DIR", str(video_dir)), patch.object(
-                daily_pipeline, "_list_final_videos", return_value={video}
+                daily_pipeline, "_list_final_videos", return_value={placeholder_video, invalid_video}
             ):
-                self.assertEqual(daily_pipeline._list_blocked_videos(), {video})
+                self.assertEqual(
+                    daily_pipeline._list_blocked_videos(),
+                    {placeholder_video, invalid_video},
+                )
 
     def test_unresolved_uploads_reduce_available_publish_slots(self):
         with tempfile.TemporaryDirectory() as temp_dir:
