@@ -122,7 +122,18 @@ jobs:
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
         run: python daily_pipeline.py --self-check
 
-      - name: Run automation
+      - name: Validate workflow mode
+        env:
+          INPUT_GENERATE_ONLY: ${{ inputs.generate_only }}
+          INPUT_UPLOAD_ONLY: ${{ inputs.upload_only }}
+        run: |
+          if [ "$INPUT_GENERATE_ONLY" = "true" ] && [ "$INPUT_UPLOAD_ONLY" = "true" ]; then
+            echo "generate_only and upload_only cannot both be enabled."
+            exit 1
+          fi
+
+      - name: Generate videos
+        if: ${{ !inputs.upload_only }}
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
@@ -134,22 +145,11 @@ jobs:
           AUTOMATION_MAX_GENERATION_ATTEMPTS: ${{ vars.AUTOMATION_MAX_GENERATION_ATTEMPTS || '3' }}
           INPUT_COUNT: ${{ inputs.count || '3' }}
           INPUT_LANG: ${{ inputs.lang || 'pt-BR' }}
-          INPUT_GENERATE_ONLY: ${{ inputs.generate_only }}
-          INPUT_UPLOAD_ONLY: ${{ inputs.upload_only }}
-          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
-          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
-          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
         run: |
-          ARGS=(--count "$INPUT_COUNT" --lang "$INPUT_LANG")
-          if [ "$INPUT_GENERATE_ONLY" = "true" ]; then
-            ARGS+=(--generate-only)
-          fi
-          if [ "$INPUT_UPLOAD_ONLY" = "true" ]; then
-            ARGS+=(--upload-only)
-          fi
-          python daily_pipeline.py "${ARGS[@]}"
+          python daily_pipeline.py --count "$INPUT_COUNT" --lang "$INPUT_LANG" --generate-only
 
       - name: Stage pending videos for the next run
+        id: stage-pending
         if: always()
         run: |
           mkdir -p .pending-artifacts
@@ -201,6 +201,7 @@ jobs:
           PY
 
       - name: Upload pending videos for the next run
+        id: pending-artifact-upload
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -210,6 +211,22 @@ jobs:
             .pending-artifacts/*.quality.json
           if-no-files-found: ignore
           retention-days: 14
+
+      - name: Upload pending videos to YouTube
+        if: ${{ always() && !inputs.generate_only && steps.stage-pending.outcome == 'success' && steps.pending-artifact-upload.outcome == 'success' }}
+        env:
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          AUTOMATION_TIMEZONE: ${{ vars.AUTOMATION_TIMEZONE || 'Asia/Kolkata' }}
+          AUTOMATION_CYCLE_MODE: ${{ vars.AUTOMATION_CYCLE_MODE || 'daily' }}
+          AUTOMATION_TARGET_VIDEOS: ${{ vars.AUTOMATION_TARGET_VIDEOS || '1' }}
+          AUTOMATION_MAX_VIDEOS: ${{ vars.AUTOMATION_MAX_VIDEOS || '3' }}
+          AUTOMATION_MAX_GENERATION_ATTEMPTS: ${{ vars.AUTOMATION_MAX_GENERATION_ATTEMPTS || '3' }}
+          INPUT_COUNT: ${{ inputs.count || '3' }}
+          INPUT_LANG: ${{ inputs.lang || 'pt-BR' }}
+        run: |
+          python daily_pipeline.py --count "$INPUT_COUNT" --lang "$INPUT_LANG" --upload-only
 
       - name: Upload video
         if: always()
