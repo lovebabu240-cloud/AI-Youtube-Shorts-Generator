@@ -2,7 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from modules import automation_budget
 from modules.brain import _metadata_cache_key
@@ -391,6 +391,59 @@ class ReliabilityRegressionTests(unittest.TestCase):
 
         self.assertEqual(new_files, 1)
         self.assertEqual(state.generated_attempts_today, 3)
+
+
+    def test_generate_only_skips_upload_and_propagates_generation_failure(self):
+        state = automation_budget.AutomationState(
+            cycle_key=automation_budget._cycle_key(),
+            max_videos=4,
+            max_generation_attempts=4,
+        )
+        report = AsyncMock()
+        with patch.object(automation_budget.AutomationState, "load", return_value=state), patch.object(
+            daily_pipeline, "_pending_video_count", return_value=1
+        ), patch.object(daily_pipeline, "_list_blocked_videos", return_value=set()), patch.object(
+            daily_pipeline, "_available_publish_slots", return_value=2
+        ), patch.object(daily_pipeline, "parse_main_args", return_value=[]), patch.object(
+            daily_pipeline, "main_async", new=AsyncMock(return_value=1)
+        ), patch.object(daily_pipeline, "_record_generated", return_value=0), patch.object(
+            daily_pipeline, "upload_batch"
+        ) as upload_batch, patch.object(daily_pipeline, "_write_health_report") as write_report, patch.object(
+            daily_pipeline, "log"
+        ):
+            result = asyncio.run(
+                daily_pipeline.run_daily_pipeline(count=2, generate_only=True)
+            )
+
+        self.assertEqual(result, 1)
+        upload_batch.assert_not_called()
+        self.assertEqual(write_report.call_args.args[0], "generate_only_partial_failure")
+        self.assertEqual(write_report.call_args.kwargs["generation_exit_code"], 1)
+
+    def test_upload_only_returns_failure_when_upload_batch_fails(self):
+        state = automation_budget.AutomationState(
+            cycle_key=automation_budget._cycle_key(),
+            max_videos=4,
+            max_generation_attempts=4,
+        )
+        with patch.object(automation_budget.AutomationState, "load", return_value=state), patch.object(
+            daily_pipeline, "_pending_video_count", return_value=1
+        ), patch.object(daily_pipeline, "_list_blocked_videos", return_value=set()), patch.object(
+            daily_pipeline, "_available_publish_slots", return_value=1
+        ), patch.object(daily_pipeline, "_load_json_list_len", return_value=0), patch.object(
+            daily_pipeline, "upload_batch", return_value=1
+        ), patch.object(daily_pipeline, "_record_published", return_value=0), patch.object(
+            daily_pipeline, "_uncertain_upload_count", return_value=0
+        ), patch.object(daily_pipeline, "_write_health_report") as write_report, patch.object(
+            daily_pipeline, "log"
+        ):
+            result = asyncio.run(
+                daily_pipeline.run_daily_pipeline(count=1, upload_only=True)
+            )
+
+        self.assertEqual(result, 1)
+        self.assertEqual(write_report.call_args.args[0], "partial_failure")
+        self.assertEqual(write_report.call_args.kwargs["upload_exit_code"], 1)
 
 
 if __name__ == "__main__":
