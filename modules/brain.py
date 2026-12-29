@@ -3,7 +3,8 @@ import json
 import re
 import time
 import random
-from typing import List, Dict, Iterable
+import hashlib
+from typing import List, Dict, Iterable, Optional
 
 from dotenv import load_dotenv
 from google import genai
@@ -14,6 +15,8 @@ DEFAULT_MODEL = "gemini-3.5-flash"
 RETRYABLE_STATUSES = (429, 500, 502, 503, 504)
 MAX_RETRY_WAIT = 90
 TOPIC_MEMORY_FILE = os.path.join(os.getcwd(), "assets", "final", "topic_memory.json")
+SCRIPT_CACHE_DIR = os.path.join(os.getcwd(), "assets", "final", "script_cache")
+METADATA_CACHE_DIR = os.path.join(os.getcwd(), "assets", "final", "metadata_cache")
 RECENT_TOPIC_LIMIT = 12
 
 FALLBACK_TOPICS = [
@@ -40,6 +43,40 @@ def _get_model():
 
 def _normalize_topic(topic: str) -> str:
     return re.sub(r"\s+", " ", str(topic or "").strip().lower())
+
+
+def _cache_key(topic: str, lang: str) -> str:
+    raw = f"{_normalize_topic(topic)}|{lang}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _metadata_cache_key(topic: str, narration: str) -> str:
+    raw = f"{_normalize_topic(topic)}|{re.sub(r'\\s+', ' ', narration or '').strip().lower()}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _cache_path(cache_dir: str, key: str) -> str:
+    os.makedirs(cache_dir, exist_ok=True)
+    return os.path.join(cache_dir, f"{key}.json")
+
+
+def _load_json_file(path: str) -> Optional[dict]:
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def _save_json_file(path: str, payload: dict) -> None:
+    temp_path = f"{path}.tmp"
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(temp_path, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, ensure_ascii=False, indent=2)
+    os.replace(temp_path, path)
 
 
 def _load_topic_memory() -> List[str]:
@@ -155,6 +192,13 @@ class ContentBrain:
         Generates a structured JSON script with visual cues.
         Falls back to a static evergreen script if the model fails or returns bad JSON.
         """
+        cache_key = _cache_key(topic, lang)
+        cache_path = _cache_path(SCRIPT_CACHE_DIR, cache_key)
+        cached = _load_json_file(cache_path)
+        if cached and isinstance(cached.get("script"), list):
+            print(f"♻️ Reusing cached script for {lang}: {topic}")
+            return cached["script"]
+
         lang_instruction = "Strictly in PORTUGUESE (Brasil)" if lang == "pt-BR" else "Strictly in ENGLISH"
         print(f"📝 Writing script in {lang} for: {topic}...")
         prompt = f"""
@@ -204,17 +248,27 @@ To keep retention high, we need TWO different stock videos for every single scen
                 script_data = json.loads(clean_text)
                 script_data = self._sanitize(script_data)
                 if script_data:
+                    _save_json_file(cache_path, {"script": script_data})
                     return script_data
                 print(f"   ⚠️ Script had no usable scenes (attempt {attempt + 1}/3).")
             except Exception as e:
                 print(f"   ⚠️ Invalid script response (attempt {attempt + 1}/3): {e}")
 
         print("   ⚠️ Falling back to evergreen script template.")
-        return self._fallback_script(topic=topic, lang=lang)
+        fallback_script = self._fallback_script(topic=topic, lang=lang)
+        _save_json_file(cache_path, {"script": fallback_script})
+        return fallback_script
 
     def generate_metadata(self, topic, script_data):
         """Writes the YouTube title, description and tags for a finished short."""
         narration = " ".join(scene['text'] for scene in script_data if isinstance(scene, dict) and scene.get('text'))
+        cache_key = _metadata_cache_key(topic, narration)
+        cache_path = _cache_path(METADATA_CACHE_DIR, cache_key)
+
+        cached = _load_json_file(cache_path)
+        if cached and isinstance(cached.get("title"), str) and cached.get("title").strip():
+            print(f"♻️ Reusing cached metadata for: {topic}")
+            return cached
 
         prompt = f"""
 Write YouTube Shorts metadata for this video.
@@ -243,10 +297,12 @@ Return ONLY strict JSON:
             metadata = json.loads(clean_text)
         except Exception as e:
             print(f"   ⚠️ Metadata generation failed ({e}). Using the topic as the title.")
+            _save_json_file(cache_path, fallback)
             return fallback
 
         if not isinstance(metadata, dict) or not str(metadata.get('title', '')).strip():
             print("   ⚠️ Metadata had no usable title. Using the topic as the title.")
+            _save_json_file(cache_path, fallback)
             return fallback
 
         tags = metadata.get('tags') or []
@@ -257,11 +313,13 @@ Return ONLY strict JSON:
         if "#Shorts" not in description:
             description = f"{description}\n\n#Shorts"
 
-        return {
+        result = {
             "title": str(metadata['title']).strip(),
             "description": description,
             "tags": [str(tag).strip() for tag in tags if str(tag).strip()],
         }
+        _save_json_file(cache_path, result)
+        return result
 
     @staticmethod
     def _sanitize(script_data):
