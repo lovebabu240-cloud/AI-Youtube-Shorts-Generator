@@ -86,6 +86,10 @@ def _is_valid_asset_map(value: Any, scene_count: int) -> bool:
     return isinstance(value, list) and len(value) == scene_count
 
 
+def _is_valid_final_path(value: Any) -> bool:
+    return isinstance(value, str) and os.path.exists(value) and os.path.getsize(value) > 0
+
+
 def _load_state(signature: str) -> Dict[str, Any]:
     path = _state_path(signature)
     if not os.path.exists(path):
@@ -323,13 +327,19 @@ async def generate_one(args, run_index: int = 0):
         return None
 
     if args.upload:
+        if not _is_valid_final_path(final_path):
+            print("❌ Upload skipped: rendered video is missing or empty.")
+            state["status"] = "upload_skipped_invalid_output"
+            _save_state(signature, state)
+            return None
+
         metadata = brain.generate_metadata(topic, script)
         already_uploaded = bool(state.get("uploaded")) and os.path.exists(final_path)
         if not already_uploaded:
             try:
                 from modules.publisher import YouTubeUploader
 
-                YouTubeUploader().upload(
+                upload_url = YouTubeUploader().upload(
                     final_path,
                     title=metadata["title"],
                     description=metadata["description"],
@@ -337,16 +347,20 @@ async def generate_one(args, run_index: int = 0):
                     privacy_status=args.privacy,
                 )
                 state["uploaded"] = True
+                state["upload_url"] = upload_url
                 state["status"] = "uploaded"
                 _save_state(signature, state)
             except Exception as e:
+                state["status"] = "upload_failed"
+                _save_state(signature, state)
                 print(f"❌ Upload Error: {e}")
+                return None
 
-    if final_path and not args.keep_cache:
+    if final_path and not args.keep_cache and (not args.upload or state.get("uploaded")):
         clean_cache()
         _clear_state(signature)
     elif final_path:
-        state["status"] = "complete"
+        state["status"] = "complete" if not args.upload else state.get("status", "pending_upload")
         _save_state(signature, state)
 
     return final_path
