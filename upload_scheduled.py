@@ -21,12 +21,13 @@ from typing import Any, Dict, List
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, PROJECT_DIR)
 
-from modules.uploader import authenticate, upload_video
+from modules.uploader import authenticate, upload_video, UploadOutcomeUncertain
 from modules.metadata_generator import generate_metadata_batch, load_metadata
 from modules.automation_budget import AutomationState
 
 VIDEO_DIR = os.path.join(PROJECT_DIR, "assets", "final")
 HISTORY_FILE = os.path.join(VIDEO_DIR, "upload_history.json")
+UNCERTAIN_FILE = os.path.join(VIDEO_DIR, "upload_uncertain.json")
 METADATA_FILE = os.path.join(VIDEO_DIR, "metadata_review.json")
 REPORT_FILE = os.path.join(VIDEO_DIR, "automation_run_report.json")
 UPLOAD_LOCK_FILE = os.path.join(VIDEO_DIR, ".upload.lock")
@@ -100,6 +101,34 @@ def save_run_report(report: Dict[str, Any]) -> None:
     _atomic_write_json(REPORT_FILE, report)
 
 
+def load_uncertain_uploads():
+    if not os.path.exists(UNCERTAIN_FILE):
+        return []
+
+    try:
+        with open(UNCERTAIN_FILE, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except Exception as exc:
+        raise RuntimeError(
+            f"Uncertain-upload ledger is unreadable ({UNCERTAIN_FILE}); refusing automatic retries."
+        ) from exc
+
+    if not isinstance(data, list):
+        raise RuntimeError(
+            f"Uncertain-upload ledger has an invalid format ({UNCERTAIN_FILE}); refusing automatic retries."
+        )
+    for index, entry in enumerate(data):
+        if not isinstance(entry, dict) or not isinstance(entry.get("filename"), str) or not entry["filename"].strip():
+            raise RuntimeError(
+                f"Uncertain-upload entry {index} is invalid ({UNCERTAIN_FILE}); refusing automatic retries."
+            )
+    return data
+
+
+def save_uncertain_uploads(entries):
+    _atomic_write_json(UNCERTAIN_FILE, entries)
+
+
 def get_pending_videos():
     if not os.path.exists(VIDEO_DIR):
         return []
@@ -110,9 +139,10 @@ def get_pending_videos():
         entry.get('filename', entry) if isinstance(entry, dict) else entry
         for entry in history
     ]
+    uncertain_names = {entry["filename"] for entry in load_uncertain_uploads()}
     pending = []
     for video in all_videos:
-        if video in uploaded:
+        if video in uploaded or video in uncertain_names:
             continue
 
         quality_path = os.path.join(VIDEO_DIR, f"{video}.quality.json")
@@ -175,6 +205,8 @@ def _upload_with_retry(youtube, video_path: str, meta: Dict[str, Any], lang_code
         if response:
             return response, None
         return None, "Upload returned no response"
+    except UploadOutcomeUncertain as exc:
+        return None, f"UNCERTAIN::{exc}"
     except Exception as exc:
         return None, str(exc)
 
@@ -334,7 +366,19 @@ def _upload_batch_locked(count=DEFAULT_VIDEOS_PER_DAY):
                 "filename": video,
                 "error": error or "unknown_error"
             })
-            log(f"❌ Falha final no upload: {video}")
+            if error and error.startswith("UNCERTAIN::"):
+                uncertain_entries = load_uncertain_uploads()
+                if not any(entry.get("filename") == video for entry in uncertain_entries):
+                    uncertain_entries.append({
+                        "filename": video,
+                        "status": "uncertain",
+                        "reason": error[len("UNCERTAIN::"):],
+                        "attempted_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+                    })
+                    save_uncertain_uploads(uncertain_entries)
+                log(f"⚠️ Resultado incerto para {video}; suspenso de novas tentativas automáticas.")
+            else:
+                log(f"❌ Falha final no upload: {video}")
 
         if i < len(batch) and state.remaining_publish_slots > 0:
             log(f"⏳ Aguardando {DELAY_BETWEEN_UPLOADS}s...")
@@ -385,6 +429,7 @@ def show_status():
     pending = get_pending_videos()
     state = AutomationState.load()
     report = load_run_report()
+    uncertain_uploads = load_uncertain_uploads()
 
     print()
     print("═" * 50)
@@ -393,6 +438,7 @@ def show_status():
     print(f"  Total de vídeos:    {len(all_videos)}")
     print(f"  ✅ Enviados:        {len(history)}")
     print(f"  ⏳ Pendentes:       {len(pending)}")
+    print(f"  ⚠️ Resultado incerto: {len(uncertain_uploads)}")
     print(f"  📅 Ritmo:           {state.max_videos}/ciclo")
     print(f"  📦 Estado:          {state.summarize()}")
 
