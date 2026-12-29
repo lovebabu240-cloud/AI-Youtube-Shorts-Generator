@@ -148,7 +148,7 @@ class ReliabilityRegressionTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            with patch.object(daily_pipeline, "VIDEO_DIR", str(video_dir)), patch.object(
+            with patch.object(daily_pipeline, "FINAL_DIR", str(video_dir)), patch.object(
                 daily_pipeline, "_list_final_videos", return_value={video}
             ):
                 self.assertEqual(daily_pipeline._list_blocked_videos(), {video})
