@@ -439,6 +439,31 @@ class ReliabilityRegressionTests(unittest.TestCase):
         self.assertEqual(state.generated_attempts_today, 3)
 
 
+    def test_generation_preflight_failure_does_not_consume_quota(self):
+        state = automation_budget.AutomationState(
+            cycle_key=automation_budget._cycle_key(),
+            max_videos=4,
+            max_generation_attempts=4,
+        )
+        with patch.object(automation_budget.AutomationState, "load", return_value=state), patch.object(
+            daily_pipeline, "_pending_video_count", return_value=0
+        ), patch.object(daily_pipeline, "_list_blocked_videos", return_value=set()), patch.object(
+            daily_pipeline, "_available_publish_slots", return_value=2
+        ), patch.object(daily_pipeline, "parse_main_args", return_value=[]), patch.object(
+            daily_pipeline, "main_async", new=AsyncMock(return_value=1)
+        ) as main_async, patch.object(daily_pipeline, "_record_generated") as record_generated, patch.object(
+            daily_pipeline, "_write_health_report"
+        ) as write_report, patch.object(daily_pipeline, "log"):
+            result = asyncio.run(
+                daily_pipeline.run_daily_pipeline(count=2, generate_only=True)
+            )
+
+        self.assertEqual(result, 1)
+        self.assertEqual(state.generated_attempts_today, 0)
+        self.assertEqual(main_async.await_count, 1)
+        record_generated.assert_not_called()
+        self.assertEqual(write_report.call_args.args[0], "generation_preflight_failed")
+
     def test_generate_only_skips_upload_and_propagates_generation_failure(self):
         state = automation_budget.AutomationState(
             cycle_key=automation_budget._cycle_key(),
@@ -451,7 +476,7 @@ class ReliabilityRegressionTests(unittest.TestCase):
         ), patch.object(daily_pipeline, "_list_blocked_videos", return_value=set()), patch.object(
             daily_pipeline, "_available_publish_slots", return_value=2
         ), patch.object(daily_pipeline, "parse_main_args", return_value=[]), patch.object(
-            daily_pipeline, "main_async", new=AsyncMock(return_value=1)
+            daily_pipeline, "main_async", new=AsyncMock(side_effect=[0, 1])
         ), patch.object(daily_pipeline, "_record_generated", return_value=0), patch.object(
             daily_pipeline, "upload_batch"
         ) as upload_batch, patch.object(daily_pipeline, "_write_health_report") as write_report, patch.object(
