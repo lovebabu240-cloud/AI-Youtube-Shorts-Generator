@@ -225,6 +225,8 @@ class ReliabilityRegressionTests(unittest.TestCase):
                 upload_scheduled._persist_upload_reservation()
 
             commands = [call.args[0] for call in run.call_args_list]
+            self.assertIn("user.name=github-actions[bot]", commands[2])
+            self.assertIn("user.email=41898282+github-actions[bot]@users.noreply.github.com", commands[2])
             self.assertEqual(commands[-1], ["git", "push", "origin", "HEAD:Main"])
 
 
@@ -251,6 +253,8 @@ class ReliabilityRegressionTests(unittest.TestCase):
                 publisher._persist_ledger_reservation()
 
             commands = [call.args[0] for call in run.call_args_list]
+            self.assertIn("user.name=github-actions[bot]", commands[2])
+            self.assertIn("user.email=41898282+github-actions[bot]@users.noreply.github.com", commands[2])
             self.assertEqual(commands[-1], ["git", "push", "origin", "HEAD:Main"])
 
 
