@@ -5,8 +5,8 @@ import json
 import os
 import shutil
 import sys
-from datetime import datetime
-from typing import Any, Dict
+from datetime import datetime, timezone
+from typing import Any, Dict, Optional
 
 from dotenv import load_dotenv
 
@@ -19,6 +19,7 @@ load_dotenv()
 
 CHECKPOINT_DIR = os.path.join(os.getcwd(), "assets", "temp", "checkpoints")
 RUN_LOCK_FILE = os.path.join(CHECKPOINT_DIR, ".run.lock")
+LOCK_STALE_SECONDS = 6 * 60 * 60
 
 
 def _ensure_checkpoint_dir() -> None:
@@ -49,17 +50,103 @@ def _run_signature(args, run_index: int) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
+def _read_run_lock() -> Dict[str, Any]:
+    if not os.path.exists(RUN_LOCK_FILE):
+        return {}
+    try:
+        with open(RUN_LOCK_FILE, "r", encoding="utf-8") as handle:
+            raw = handle.read().strip()
+        if not raw:
+            return {}
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            data = {"pid": int(raw), "created_at": None}
+        if isinstance(data, int):
+            data = {"pid": data, "created_at": None}
+        if not isinstance(data, dict):
+            return {}
+        pid_value = data.get("pid")
+        pid = int(pid_value) if pid_value is not None else None
+        created_at = data.get("created_at")
+        return {"pid": pid, "created_at": created_at}
+    except Exception:
+        return {}
+
+
+def _is_lock_stale(lock_info: Dict[str, Any]) -> bool:
+    if not lock_info:
+        return True
+
+    pid = lock_info.get("pid")
+    if isinstance(pid, int) and pid > 0:
+        try:
+            os.kill(pid, 0)
+            return False
+        except OSError:
+            pass
+        except Exception:
+            pass
+
+    created_at = lock_info.get("created_at")
+    if created_at:
+        try:
+            created = datetime.fromisoformat(str(created_at).replace("Z", "+00:00"))
+            if created.tzinfo is None:
+                created = created.replace(tzinfo=timezone.utc)
+            age = (datetime.now(timezone.utc) - created).total_seconds()
+            return age >= LOCK_STALE_SECONDS
+        except Exception:
+            pass
+
+    try:
+        age = datetime.now(timezone.utc).timestamp() - os.path.getmtime(RUN_LOCK_FILE)
+        return age >= LOCK_STALE_SECONDS
+    except Exception:
+        return True
+
+
 def _acquire_run_lock() -> bool:
     _ensure_checkpoint_dir()
+
+    lock_info = _read_run_lock()
+    if lock_info:
+        if _is_lock_stale(lock_info):
+            stale_pid = lock_info.get("pid")
+            stale_note = f" from PID {stale_pid}" if stale_pid else ""
+            print(f"⚠️ Reclaiming stale run lock{stale_note}.")
+            try:
+                os.remove(RUN_LOCK_FILE)
+            except FileNotFoundError:
+                pass
+            except Exception as exc:
+                print(f"⚠️ Could not remove stale run lock: {exc}")
+                return False
+        else:
+            return False
+
     try:
         fd = os.open(RUN_LOCK_FILE, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except FileExistsError:
         return False
 
+    lock_payload = {
+        "pid": os.getpid(),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "cwd": os.getcwd(),
+    }
+
     try:
-        os.write(fd, str(os.getpid()).encode("utf-8"))
-    finally:
-        os.close(fd)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(lock_payload, handle, ensure_ascii=False, indent=2)
+    except Exception as exc:
+        try:
+            os.remove(RUN_LOCK_FILE)
+        except Exception:
+            pass
+        print(f"⚠️ Could not persist run lock metadata: {exc}")
+        return False
+
     return True
 
 
