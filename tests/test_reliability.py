@@ -623,5 +623,49 @@ class ReliabilityRegressionTests(unittest.TestCase):
                 self.assertTrue(old_during_lock.exists())
 
 
+    def test_published_count_reconciler_does_not_double_count_saved_uploads(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            state_path = Path(temp_dir) / "automation_state.json"
+            stale_state = automation_budget.AutomationState(
+                cycle_key=automation_budget._cycle_key(),
+                max_videos=3,
+                published_today=0,
+            )
+            upload_state = automation_budget.AutomationState(
+                cycle_key=automation_budget._cycle_key(),
+                max_videos=3,
+                published_today=1,
+            )
+
+            with patch.object(automation_budget, "STATE_FILE", state_path):
+                upload_state.save()
+                with patch.object(daily_pipeline, "_load_json_list_len", return_value=1):
+                    self.assertEqual(daily_pipeline._record_published(stale_state, 0), 1)
+
+                persisted = automation_budget.AutomationState.load()
+
+            self.assertEqual(persisted.published_today, 1)
+            self.assertEqual(stale_state.published_today, 1)
+
+    def test_published_count_reconciler_applies_missing_upload_count(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            state_path = Path(temp_dir) / "automation_state.json"
+            state = automation_budget.AutomationState(
+                cycle_key=automation_budget._cycle_key(),
+                max_videos=3,
+                published_today=0,
+            )
+
+            with patch.object(automation_budget, "STATE_FILE", state_path):
+                state.save()
+                with patch.object(daily_pipeline, "_load_json_list_len", return_value=1):
+                    self.assertEqual(daily_pipeline._record_published(state, 0), 1)
+
+                persisted = automation_budget.AutomationState.load()
+
+            self.assertEqual(persisted.published_today, 1)
+            self.assertEqual(state.published_today, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
