@@ -87,9 +87,11 @@ class ReliabilityRegressionTests(unittest.TestCase):
             video_dir = Path(temp_dir)
             blocked_video = video_dir / "black_screen.mp4"
             uncertain_video = video_dir / "uncertain.mp4"
+            in_progress_video = video_dir / "in_progress.mp4"
             normal_video = video_dir / "normal.mp4"
             blocked_video.write_bytes(b"test")
             uncertain_video.write_bytes(b"test")
+            in_progress_video.write_bytes(b"test")
             normal_video.write_bytes(b"test")
 
             quality_path = Path(str(blocked_video) + ".quality.json")
@@ -106,7 +108,10 @@ class ReliabilityRegressionTests(unittest.TestCase):
             history_path.write_text("[]", encoding="utf-8")
             uncertain_path = video_dir / "upload_uncertain.json"
             uncertain_path.write_text(
-                json.dumps([{"filename": "uncertain.mp4", "status": "uncertain"}]),
+                json.dumps([
+                    {"filename": "uncertain.mp4", "status": "uncertain"},
+                    {"filename": "in_progress.mp4", "status": "in_progress"},
+                ]),
                 encoding="utf-8",
             )
 
