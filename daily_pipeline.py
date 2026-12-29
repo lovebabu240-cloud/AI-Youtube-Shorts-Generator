@@ -215,7 +215,7 @@ async def run_daily_pipeline(count: int = 2, generate_only: bool = False, upload
         )
         return 0
 
-    if not generate_only:
+    if not upload_only:
         log(f"\n🎬 [ETAPA 1/3] Gerando até {generation_count} novo(s) vídeo(s) [{lang}] com IA...")
         log("   • IA selecionando tópicos em alta")
         log("   • Gerando roteiro edutainment (Gemini)")
