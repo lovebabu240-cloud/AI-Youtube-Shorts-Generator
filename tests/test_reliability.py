@@ -327,5 +327,27 @@ class ReliabilityRegressionTests(unittest.TestCase):
             self.assertEqual(publisher._youtube_request_timeout(), 60.0)
 
 
+    def test_unknown_resumable_upload_error_is_uncertain(self):
+        class BrokenRequest:
+            def next_chunk(self):
+                raise RuntimeError("transport adapter failed")
+
+        with self.assertRaises(UploadOutcomeUncertain):
+            api_uploader._resumable_upload(BrokenRequest(), "video.mp4")
+
+    def test_youtube_client_uses_authorized_timeout_transport(self):
+        with patch.dict("os.environ", {"YOUTUBE_REQUEST_TIMEOUT_SECONDS": "35"}, clear=False):
+            with patch.object(api_uploader.httplib2, "Http", return_value="raw-http") as http_factory, patch.object(
+                api_uploader, "AuthorizedHttp", return_value="authorized-http"
+            ) as authorized_factory, patch.object(api_uploader, "build", return_value="youtube-client") as build:
+                self.assertEqual(api_uploader._build_youtube_client("credentials"), "youtube-client")
+
+        http_factory.assert_called_once_with(timeout=35.0)
+        authorized_factory.assert_called_once_with("credentials", http="raw-http")
+        build.assert_called_once_with(
+            "youtube", "v3", http="authorized-http", cache_discovery=False
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
