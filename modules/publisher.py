@@ -41,6 +41,8 @@ PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UPLOAD_LEDGER_PATH = os.path.join(PROJECT_DIR, "assets", "upload_ledger.json")
 UPLOAD_LOCK_PATH = f"{UPLOAD_LEDGER_PATH}.lock"
 UPLOAD_LOCK_STALE_SECONDS = 6 * 60 * 60
+UPLOAD_CHUNK_SIZE_BYTES = 1024 * 1024  # YouTube requires 256 KB multiples.
+MAX_UPLOAD_RETRIES = 4
 
 
 def _acquire_upload_ledger_lock() -> bool:
@@ -333,7 +335,7 @@ class YouTubeUploader:
         except Exception as e:
             raise RuntimeError(f"YouTube auth failed: {e}") from e
 
-        media = MediaFileUpload(video_path, chunksize=-1, resumable=True, mimetype="video/mp4")
+        media = MediaFileUpload(video_path, chunksize=UPLOAD_CHUNK_SIZE_BYTES, resumable=True, mimetype="video/mp4")
         request = service.videos().insert(part="snippet,status", body=body, media_body=media)
 
         # Persist the attempt before network transfer. If the process exits after
@@ -361,10 +363,10 @@ class YouTubeUploader:
                 _, response = request.next_chunk()
             except HttpError as e:
                 status_code = getattr(e.resp, "status", None)
-                if status_code in (500, 502, 503, 504) and errors < 3:
+                if status_code in (500, 502, 503, 504) and errors < MAX_UPLOAD_RETRIES:
                     errors += 1
                     wait = 2 ** errors
-                    print(f"   ⚠️ Transient upload error ({status_code}). Retrying in {wait}s...")
+                    print(f"   ⚠️ Transient upload error ({status_code}). Retrying same session in {wait}s...")
                     time.sleep(wait)
                     continue
 
@@ -379,9 +381,22 @@ class YouTubeUploader:
                 raise RuntimeError(
                     f"Upload outcome is uncertain after HTTP {status_code}: {e}"
                 ) from e
+            except (OSError, ConnectionError, ConnectionResetError) as e:
+                errors += 1
+                if errors <= MAX_UPLOAD_RETRIES:
+                    wait = 2 ** errors
+                    print(
+                        f"   ⚠️ Transient upload transport error ({type(e).__name__}). "
+                        f"Retrying same session in {wait}s..."
+                    )
+                    time.sleep(wait)
+                    continue
+                raise RuntimeError(
+                    "Upload outcome is uncertain after transport retries were exhausted."
+                ) from e
             except Exception as e:
-                # Unknown transport failures may occur after the server accepted
-                # the final chunk. Keep the reservation so the file is not re-sent.
+                # Unknown client/transport failures after a resumable request starts
+                # may happen after acceptance. Never clear the reservation.
                 raise RuntimeError(f"Upload outcome is uncertain: {e}") from e
 
         video_id = response.get("id")
