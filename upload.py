@@ -28,16 +28,23 @@ def _load_history(history_file):
     if os.path.exists(history_file):
         try:
             with open(history_file, 'r', encoding='utf-8') as f:
-                return json.load(f)
+                history = json.load(f)
+                return history if isinstance(history, list) else []
         except (json.JSONDecodeError, IOError):
             return []
     return []
 
 
 def _save_history(history_file, history):
-    """Salva o histórico de uploads atualizado."""
-    with open(history_file, 'w', encoding='utf-8') as f:
+    """Salva o histórico de uploads atualizado de forma atômica."""
+    history_dir = os.path.dirname(history_file)
+    if history_dir:
+        os.makedirs(history_dir, exist_ok=True)
+
+    temp_file = f"{history_file}.tmp"
+    with open(temp_file, 'w', encoding='utf-8') as f:
         json.dump(history, f, ensure_ascii=False, indent=4)
+    os.replace(temp_file, history_file)
 
 
 def _find_videos(video_dir):
