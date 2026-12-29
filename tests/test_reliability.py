@@ -520,9 +520,16 @@ class ReliabilityRegressionTests(unittest.TestCase):
             max_videos=4,
             max_generation_attempts=4,
         )
-        with patch.object(automation_budget.AutomationState, "load", return_value=state), patch.object(
-            daily_pipeline, "_pending_video_count", return_value=1
-        ), patch.object(daily_pipeline, "_list_blocked_videos", return_value=set()), patch.object(
+        upload_env = {
+            "YOUTUBE_CLIENT_ID": "configured-client-id",
+            "YOUTUBE_CLIENT_SECRET": "configured-client-secret",
+            "YOUTUBE_REFRESH_TOKEN": "configured-refresh-token",
+        }
+        with patch.object(automation_budget.AutomationState, "load", return_value=state), patch.dict(
+            os.environ, upload_env, clear=True
+        ), patch.object(daily_pipeline, "_pending_video_count", return_value=1), patch.object(
+            daily_pipeline, "_list_blocked_videos", return_value=set()
+        ), patch.object(
             daily_pipeline, "_available_publish_slots", return_value=1
         ), patch.object(daily_pipeline, "_load_json_list_len", return_value=0), patch.object(
             daily_pipeline, "upload_batch", return_value=1
