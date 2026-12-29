@@ -254,5 +254,33 @@ class ReliabilityRegressionTests(unittest.TestCase):
             self.assertEqual(commands[-1], ["git", "push", "origin", "HEAD:Main"])
 
 
+    def test_daily_pipeline_corrupt_upload_history_fails_closed(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            history_path = Path(temp_dir) / "upload_history.json"
+            history_path.write_text("{broken", encoding="utf-8")
+            with patch.object(daily_pipeline, "HISTORY_FILE", str(history_path)):
+                with self.assertRaisesRegex(RuntimeError, "refusing to assume videos are unpublished"):
+                    daily_pipeline._load_uploaded_names()
+
+    def test_health_report_survives_corrupt_history(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            history_path = Path(temp_dir) / "upload_history.json"
+            history_path.write_text("{broken", encoding="utf-8")
+            report_path = Path(temp_dir) / "automation_health.json"
+            state = automation_budget.AutomationState()
+
+            with patch.object(daily_pipeline, "HISTORY_FILE", str(history_path)), patch.object(
+                daily_pipeline, "UNCERTAIN_FILE", str(Path(temp_dir) / "upload_uncertain.json")
+            ), patch.object(daily_pipeline, "FINAL_DIR", temp_dir), patch.object(
+                daily_pipeline, "HEALTH_FILE", str(report_path)
+            ), patch.object(daily_pipeline, "_list_final_videos", return_value=set()):
+                daily_pipeline._write_health_report("fatal_error", state)
+
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertEqual(report["pending_videos"], -1)
+            self.assertEqual(report["history_entries"], -1)
+            self.assertTrue(report["metric_errors"])
+
+
 if __name__ == "__main__":
     unittest.main()
