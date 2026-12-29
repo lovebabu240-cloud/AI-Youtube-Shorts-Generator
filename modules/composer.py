@@ -1,5 +1,6 @@
 import os
 import random
+import hashlib
 import ffmpeg
 
 
@@ -55,7 +56,20 @@ class Composer:
         scene_id = scene["id"]
         audio_path = scene["audio_path"]
         total_duration = scene["duration"]
-        output_path = os.path.join(self.temp_dir, f"scene_{scene_id}.mp4")
+
+        source_paths = video_pair if isinstance(video_pair, (list, tuple)) else (video_pair,)
+        render_signature = [
+            str(scene_id),
+            str(scene.get("text", "")),
+            str(audio_path or ""),
+            "avatar" if is_avatar else "stock",
+        ]
+        render_signature.extend(
+            os.path.abspath(os.fspath(path)) if isinstance(path, (str, os.PathLike)) else str(path)
+            for path in source_paths
+        )
+        render_key = hashlib.sha256("\n".join(render_signature).encode("utf-8")).hexdigest()[:12]
+        output_path = os.path.join(self.temp_dir, f"scene_{scene_id}_{render_key}.mp4")
 
         try:
             input_audio = ffmpeg.input(audio_path)
