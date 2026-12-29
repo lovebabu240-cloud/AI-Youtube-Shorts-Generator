@@ -80,6 +80,32 @@ class ReliabilityRegressionTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     upload_scheduled.load_history()
 
+    def test_scheduled_uploader_skips_placeholder_only_video(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            video_dir = Path(temp_dir)
+            blocked_video = video_dir / "black_screen.mp4"
+            normal_video = video_dir / "normal.mp4"
+            blocked_video.write_bytes(b"test")
+            normal_video.write_bytes(b"test")
+
+            quality_path = Path(str(blocked_video) + ".quality.json")
+            quality_path.write_text(
+                json.dumps({
+                    "status": "blocked_no_real_visuals",
+                    "scene_count": 5,
+                    "real_visual_scenes": 0,
+                    "placeholder_scenes": 5,
+                }),
+                encoding="utf-8",
+            )
+            history_path = video_dir / "upload_history.json"
+            history_path.write_text("[]", encoding="utf-8")
+
+            with patch.object(upload_scheduled, "VIDEO_DIR", str(video_dir)), patch.object(
+                upload_scheduled, "HISTORY_FILE", str(history_path)
+            ):
+                self.assertEqual(upload_scheduled.get_pending_videos(), ["normal.mp4"])
+
 
 if __name__ == "__main__":
     unittest.main()
