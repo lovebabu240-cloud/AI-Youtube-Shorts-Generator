@@ -16,6 +16,7 @@ import time
 import argparse
 import subprocess
 from datetime import datetime
+from typing import Any, Dict, List
 
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, PROJECT_DIR)
@@ -27,9 +28,12 @@ from modules.automation_budget import AutomationState
 VIDEO_DIR = os.path.join(PROJECT_DIR, "assets", "final")
 HISTORY_FILE = os.path.join(VIDEO_DIR, "upload_history.json")
 METADATA_FILE = os.path.join(VIDEO_DIR, "metadata_review.json")
+REPORT_FILE = os.path.join(VIDEO_DIR, "automation_run_report.json")
 SCHEDULE_LOG = os.path.join(PROJECT_DIR, "upload_schedule.log")
 DEFAULT_VIDEOS_PER_DAY = 2
 DELAY_BETWEEN_UPLOADS = 120  # 2 minutos entre cada vídeo
+MAX_UPLOAD_ATTEMPTS = 2
+UPLOAD_RETRY_SLEEP_SECONDS = 4
 
 
 def log(msg):
@@ -40,19 +44,42 @@ def log(msg):
         f.write(line + "\n")
 
 
+def _atomic_write_json(path: str, data: Any) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp_path = f"{path}.tmp"
+    with open(tmp_path, 'w', encoding='utf-8') as f:
+        json.dump(data, f, ensure_ascii=False, indent=4)
+    os.replace(tmp_path, path)
+
+
 def load_history():
     if os.path.exists(HISTORY_FILE):
         try:
             with open(HISTORY_FILE, 'r', encoding='utf-8') as f:
-                return json.load(f)
+                data = json.load(f)
+                return data if isinstance(data, list) else []
         except (json.JSONDecodeError, IOError):
             return []
     return []
 
 
 def save_history(history):
-    with open(HISTORY_FILE, 'w', encoding='utf-8') as f:
-        json.dump(history, f, ensure_ascii=False, indent=4)
+    _atomic_write_json(HISTORY_FILE, history)
+
+
+def load_run_report():
+    if not os.path.exists(REPORT_FILE):
+        return {}
+    try:
+        with open(REPORT_FILE, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+            return data if isinstance(data, dict) else {}
+    except (json.JSONDecodeError, IOError):
+        return {}
+
+
+def save_run_report(report: Dict[str, Any]) -> None:
+    _atomic_write_json(REPORT_FILE, report)
 
 
 def get_pending_videos():
@@ -78,6 +105,40 @@ def ensure_metadata():
     return generate_metadata_batch(VIDEO_DIR)
 
 
+def _find_metadata_for_video(metadata_list: List[Dict[str, Any]], video: str) -> Dict[str, Any] | None:
+    for m in metadata_list:
+        if m.get('filename') == video:
+            return m
+    return None
+
+
+def _upload_with_retry(youtube, video_path: str, meta: Dict[str, Any], lang_code: str):
+    last_error = None
+    for attempt in range(1, MAX_UPLOAD_ATTEMPTS + 1):
+        try:
+            response = upload_video(
+                youtube=youtube,
+                video_path=video_path,
+                title=meta.get('title'),
+                description=meta.get('description'),
+                tags=meta.get('tags', []),
+                privacy='public',
+                default_language=lang_code,
+                default_audio_language=lang_code
+            )
+            if response:
+                return response, None
+            last_error = "Upload returned no response"
+        except Exception as e:
+            last_error = str(e)
+
+        if attempt < MAX_UPLOAD_ATTEMPTS:
+            log(f"   ⚠️ Upload falhou (tentativa {attempt}/{MAX_UPLOAD_ATTEMPTS}). Tentando novamente em {UPLOAD_RETRY_SLEEP_SECONDS}s...")
+            time.sleep(UPLOAD_RETRY_SLEEP_SECONDS)
+
+    return None, last_error
+
+
 def upload_batch(count=DEFAULT_VIDEOS_PER_DAY):
     state = AutomationState.load()
     allowed = state.plan_publish_count(count)
@@ -91,6 +152,18 @@ def upload_batch(count=DEFAULT_VIDEOS_PER_DAY):
     if not pending:
         log("✅ Todos os vídeos já foram enviados! Nada a fazer.")
         state.save()
+        save_run_report({
+            "timestamp": datetime.now().isoformat(timespec="seconds"),
+            "status": "idle",
+            "reason": "no_pending_videos",
+            "state": state.summarize(),
+            "pending_before": 0,
+            "pending_after": 0,
+            "requested": count,
+            "allowed": allowed,
+            "published": 0,
+            "failed": [],
+        })
         return 0
 
     batch = pending[:allowed]
@@ -107,6 +180,7 @@ def upload_batch(count=DEFAULT_VIDEOS_PER_DAY):
 
     history = load_history()
     success = 0
+    failed: List[Dict[str, str]] = []
 
     for i, video in enumerate(batch, 1):
         if state.remaining_publish_slots <= 0:
@@ -115,12 +189,7 @@ def upload_batch(count=DEFAULT_VIDEOS_PER_DAY):
 
         video_path = os.path.join(VIDEO_DIR, video)
 
-        meta = None
-        for m in metadata_list:
-            if m.get('filename') == video:
-                meta = m
-                break
-
+        meta = _find_metadata_for_video(metadata_list, video)
         if not meta:
             meta = {
                 "title": f"🔥 {os.path.splitext(video)[0].replace('_', ' ')}",
@@ -134,45 +203,53 @@ def upload_batch(count=DEFAULT_VIDEOS_PER_DAY):
         log(f"🏷️  Tags: {', '.join(meta.get('tags', [])[:8])}...")
 
         lang_code = meta.get('language') or 'pt-BR'
-        try:
-            response = upload_video(
-                youtube=youtube,
-                video_path=video_path,
-                title=meta.get('title'),
-                description=meta.get('description'),
-                tags=meta.get('tags', []),
-                privacy='public',
-                default_language=lang_code,
-                default_audio_language=lang_code
-            )
+        response, error = _upload_with_retry(youtube, video_path, meta, lang_code)
 
-            if response:
-                success += 1
-                state.record_publications(1)
-                history_entry = {
-                    "filename": video,
-                    "video_id": response.get('id'),
-                    "title": meta.get('title'),
-                    "url": f"https://youtu.be/{response.get('id')}",
-                    "uploaded_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                }
-                history.append(history_entry)
-                save_history(history)
-                state.save()
-                log(f"🎉 Enviado! https://youtu.be/{response.get('id')}")
-
-        except Exception as e:
-            log(f"❌ Falha: {e}")
+        if response:
+            success += 1
+            state.record_publications(1)
+            history_entry = {
+                "filename": video,
+                "video_id": response.get('id'),
+                "title": meta.get('title'),
+                "url": f"https://youtu.be/{response.get('id')}",
+                "uploaded_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            }
+            history.append(history_entry)
+            save_history(history)
+            state.save()
+            log(f"🎉 Enviado! https://youtu.be/{response.get('id')}")
+        else:
+            failed.append({
+                "filename": video,
+                "error": error or "unknown_error"
+            })
+            log(f"❌ Falha final no upload: {video}")
 
         if i < len(batch) and state.remaining_publish_slots > 0:
             log(f"⏳ Aguardando {DELAY_BETWEEN_UPLOADS}s...")
             time.sleep(DELAY_BETWEEN_UPLOADS)
 
     remaining = len(pending) - success
+    report = {
+        "timestamp": datetime.now().isoformat(timespec="seconds"),
+        "status": "completed" if not failed else "partial_failure",
+        "state": state.summarize(),
+        "requested": count,
+        "allowed": allowed,
+        "pending_before": len(pending),
+        "pending_after": max(0, remaining),
+        "published": success,
+        "failed": failed,
+    }
+    save_run_report(report)
+
     log(f"\n{'═' * 50}")
     log(f"📊 Resultado: {success}/{len(batch)} enviados hoje")
     log(f"📦 Restantes: {remaining} vídeos")
     log(f"📦 Estado final: {state.summarize()}")
+    if failed:
+        log(f"⚠️ Falhas: {', '.join(item['filename'] for item in failed)}")
 
     if remaining > 0:
         days_left = (remaining + DEFAULT_VIDEOS_PER_DAY - 1) // DEFAULT_VIDEOS_PER_DAY
@@ -186,6 +263,7 @@ def show_status():
     history = load_history()
     pending = get_pending_videos()
     state = AutomationState.load()
+    report = load_run_report()
 
     print()
     print("═" * 50)
@@ -196,6 +274,12 @@ def show_status():
     print(f"  ⏳ Pendentes:       {len(pending)}")
     print(f"  📅 Ritmo:           {state.max_videos}/ciclo")
     print(f"  📦 Estado:          {state.summarize()}")
+
+    if report:
+        print(f"  🧾 Último ciclo:     {report.get('status', 'N/A')}")
+        print(f"  📤 Publicados:       {report.get('published', 0)}")
+        if report.get('failed'):
+            print(f"  ⚠️ Falhas:           {len(report['failed'])}")
 
     if pending:
         days_left = (len(pending) + max(1, state.max_videos) - 1) // max(1, state.max_videos)
