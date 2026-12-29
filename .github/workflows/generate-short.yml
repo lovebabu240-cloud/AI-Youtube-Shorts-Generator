@@ -234,7 +234,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: short-${{ github.run_id }}
+          name: diagnostics-short-${{ github.run_id }}
           path: |
             assets/final/*.mp4
             assets/final/automation_health.json
