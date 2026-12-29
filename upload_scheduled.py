@@ -153,6 +153,58 @@ def _remove_upload_attempt(filename: str) -> None:
         save_uncertain_uploads(remaining)
 
 
+def _persist_upload_reservation() -> None:
+    """Push the in-progress ledger to the repo before contacting YouTube in CI."""
+    if os.getenv("GITHUB_ACTIONS", "").lower() != "true":
+        return
+
+    branch = os.getenv("GITHUB_REF_NAME") or "Main"
+    relative_path = os.path.relpath(UNCERTAIN_FILE, PROJECT_DIR)
+    git_env = os.environ.copy()
+    git_env.setdefault("GIT_TERMINAL_PROMPT", "0")
+
+    subprocess.run(
+        ["git", "add", "-f", "--", relative_path],
+        cwd=PROJECT_DIR,
+        env=git_env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    staged = subprocess.run(
+        ["git", "diff", "--cached", "--quiet", "--", relative_path],
+        cwd=PROJECT_DIR,
+        env=git_env,
+        capture_output=True,
+        text=True,
+    )
+    if staged.returncode == 0:
+        return
+    if staged.returncode != 1:
+        raise RuntimeError(f"Could not inspect staged upload reservation: {staged.stderr}")
+
+    subprocess.run(
+        [
+            "git", "commit", "-m",
+            f"[skip ci] Reserve upload attempt on {os.path.basename(relative_path)}",
+            "--", relative_path,
+        ],
+        cwd=PROJECT_DIR,
+        env=git_env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    subprocess.run(
+        ["git", "push", "origin", f"HEAD:{branch}"],
+        cwd=PROJECT_DIR,
+        env=git_env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
 def get_pending_videos():
     if not os.path.exists(VIDEO_DIR):
         return []
@@ -390,6 +442,12 @@ def _upload_batch_locked(count=DEFAULT_VIDEOS_PER_DAY):
         # is killed after YouTube accepts the upload but before a response arrives,
         # the next run will not blindly start a duplicate upload.
         _set_upload_attempt(video, "in_progress")
+        try:
+            _persist_upload_reservation()
+        except Exception:
+            # Do not contact YouTube unless the reservation is durable in CI.
+            _remove_upload_attempt(video)
+            raise
         response, error = _upload_with_retry(youtube, video_path, meta, lang_code)
 
         if response:
