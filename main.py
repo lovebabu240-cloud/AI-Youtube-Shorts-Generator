@@ -186,6 +186,53 @@ def _release_run_lock() -> None:
         print(f"⚠️ Could not clear run lock: {exc}")
 
 
+def _prune_checkpoint_files(max_age_days: int = 30, max_files: int = 200) -> None:
+    """Prune old checkpoint state only when no active run lock exists."""
+    if os.path.exists(RUN_LOCK_FILE) or not os.path.isdir(CHECKPOINT_DIR):
+        return
+
+    now = datetime.now(timezone.utc).timestamp()
+    cutoff_seconds = max(1, max_age_days) * 24 * 60 * 60
+    candidates = []
+
+    try:
+        entries = list(os.scandir(CHECKPOINT_DIR))
+    except OSError as exc:
+        print(f"⚠️ Could not inspect checkpoint directory: {exc}")
+        return
+
+    for entry in entries:
+        # State files use a 16-character signature followed by .json.
+        # Preserve locks, temporary files, and any unrelated files.
+        if not entry.is_file(follow_symlinks=False):
+            continue
+        if not entry.name.endswith(".json") or len(entry.name) != 21:
+            continue
+
+        try:
+            modified = entry.stat(follow_symlinks=False).st_mtime
+        except OSError:
+            continue
+
+        if now - modified > cutoff_seconds:
+            try:
+                os.remove(entry.path)
+                print(f"🧹 Removed expired checkpoint: {entry.name}")
+            except OSError as exc:
+                print(f"⚠️ Could not remove expired checkpoint {entry.name}: {exc}")
+        else:
+            candidates.append((modified, entry.path, entry.name))
+
+    # Keep the newest checkpoints if a burst of failures exceeded the cap.
+    candidates.sort(reverse=True)
+    for _, path, filename in candidates[max(0, max_files):]:
+        try:
+            os.remove(path)
+            print(f"🧹 Removed excess checkpoint: {filename}")
+        except OSError as exc:
+            print(f"⚠️ Could not remove excess checkpoint {filename}: {exc}")
+
+
 def _is_valid_scene_list(value: Any) -> bool:
     if not isinstance(value, list) or not value:
         return False
@@ -693,6 +740,8 @@ async def main_async(args):
         return 0 if len(produced) == args.runs else 1
     finally:
         _release_run_lock()
+        if not os.path.exists(RUN_LOCK_FILE):
+            _prune_checkpoint_files()
 
 
 def parse_args(argv=None):
