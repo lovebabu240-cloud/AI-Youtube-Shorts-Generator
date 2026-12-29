@@ -32,6 +32,7 @@ from modules.automation_budget import AutomationState
 
 FINAL_DIR = os.path.join(PROJECT_DIR, "assets", "final")
 HISTORY_FILE = os.path.join(FINAL_DIR, "upload_history.json")
+UNCERTAIN_FILE = os.path.join(FINAL_DIR, "upload_uncertain.json")
 HEALTH_FILE = os.path.join(FINAL_DIR, "automation_health.json")
 
 
@@ -98,10 +99,40 @@ def _list_blocked_videos() -> Set[str]:
     return blocked
 
 
+def _uncertain_upload_names() -> Set[str]:
+    if not os.path.exists(UNCERTAIN_FILE):
+        return set()
+    try:
+        with open(UNCERTAIN_FILE, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        if not isinstance(data, list):
+            return set(_list_final_videos())
+        return {
+            entry["filename"]
+            for entry in data
+            if isinstance(entry, dict) and isinstance(entry.get("filename"), str)
+        }
+    except Exception:
+        # Do not count an uncertain/corrupt ledger item as automatically retryable.
+        return set(_list_final_videos())
+
+
+def _uncertain_upload_count() -> int:
+    if not os.path.exists(UNCERTAIN_FILE):
+        return 0
+    try:
+        with open(UNCERTAIN_FILE, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        return len(data) if isinstance(data, list) else -1
+    except Exception:
+        return -1
+
+
 def _pending_video_count() -> int:
     final_videos = _list_final_videos()
     uploaded = _load_uploaded_names()
-    pending = final_videos - uploaded
+    uncertain = _uncertain_upload_names()
+    pending = final_videos - uploaded - uncertain
     publishable = 0
 
     for video in pending:
@@ -143,6 +174,7 @@ def _write_health_report(status: str, state: AutomationState, **extra: Any) -> N
         "state": state.summarize(),
         "pending_videos": _pending_video_count(),
         "quality_blocked_videos": len(_list_blocked_videos()),
+        "uncertain_uploads": _uncertain_upload_count(),
         "final_videos": len(_list_final_videos()),
         "history_entries": _load_json_list_len(HISTORY_FILE),
         "ffmpeg": shutil.which("ffmpeg") is not None,
@@ -178,13 +210,15 @@ async def run_self_check() -> int:
     final_videos = len(_list_final_videos())
     history_entries = _load_json_list_len(HISTORY_FILE)
     blocked_videos = _list_blocked_videos()
-    status = "healthy" if not problems and not blocked_videos else "degraded"
+    uncertain_uploads = _uncertain_upload_count()
+    status = "healthy" if not problems and not blocked_videos and uncertain_uploads == 0 else "degraded"
     _write_health_report(
         status,
         state,
         check_type="self_check",
         problems=problems,
         quality_blocked_videos=len(blocked_videos),
+        uncertain_uploads=uncertain_uploads,
         main_check_code=main_check_code,
         pending_videos=pending,
         final_videos=final_videos,
@@ -194,6 +228,13 @@ async def run_self_check() -> int:
     if problems:
         log(f"⚠️ SELF-CHECK COM PROBLEMAS: {', '.join(problems)}")
         return 1
+
+    if blocked_videos or uncertain_uploads:
+        log(
+            f"⚠️ SELF-CHECK degradado: {len(blocked_videos)} vídeo(s) bloqueado(s) por qualidade; "
+            f"{uncertain_uploads} upload(s) com resultado incerto."
+        )
+        return 0
 
     log("✅ Self-check concluído sem problemas.")
     return 0
