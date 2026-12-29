@@ -1,5 +1,6 @@
 import os
 import asyncio
+import hashlib
 import ffmpeg
 import edge_tts
 from mutagen.mp3 import MP3
@@ -49,6 +50,17 @@ class AudioEngine:
         """
         output_path = os.path.join(self.output_dir, output_filename)
 
+        # The filename is content-addressed by voice and narration; reuse only
+        # a previously generated file that still parses as valid MP3 audio.
+        if os.path.exists(output_path):
+            if self.get_audio_duration(output_path) > 0:
+                print(f"      ♻️ Reusing cached audio: {output_filename}")
+                return output_path
+            try:
+                os.remove(output_path)
+            except OSError:
+                pass
+
         for attempt in range(retries):
             try:
                 # Rate +10% for engagement
@@ -86,7 +98,10 @@ class AudioEngine:
         for scene in script_data:
             scene_id = scene['id']
             text = scene['text']
-            filename = f"voice_{scene_id}.mp3"
+            audio_key = hashlib.sha256(
+                f"{self.voice}\n{text}".encode("utf-8")
+            ).hexdigest()[:12]
+            filename = f"voice_{scene_id}_{audio_key}.mp3"
 
             try:
                 # Generate Audio
