@@ -65,7 +65,17 @@ class AudioEngine:
             try:
                 # Rate +10% for engagement
                 communicate = edge_tts.Communicate(text, self.voice, rate="+10%")
-                await communicate.save(output_path)
+                try:
+                    timeout_seconds = float(os.getenv("TTS_REQUEST_TIMEOUT_SECONDS", "90"))
+                    if timeout_seconds <= 0:
+                        timeout_seconds = 90.0
+                except (TypeError, ValueError):
+                    timeout_seconds = 90.0
+
+                await asyncio.wait_for(
+                    communicate.save(output_path),
+                    timeout=timeout_seconds,
+                )
                 if self.get_audio_duration(output_path) > 0:
                     return output_path
                 raise ValueError("TTS returned an empty or unreadable audio file")
