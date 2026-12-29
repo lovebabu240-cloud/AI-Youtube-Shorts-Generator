@@ -260,6 +260,53 @@ def _is_valid_rendered_scenes(value: Any, expected_count: int, composer: Compose
     return True
 
 
+def _is_placeholder_asset(path: Any) -> bool:
+    return (
+        isinstance(path, str)
+        and os.path.basename(path).lower() in {
+            "_fallback_placeholder.mp4",
+            "_scene_placeholder.mp4",
+        }
+    )
+
+
+def _build_asset_quality_report(assets_map: Any, scene_count: int) -> Dict[str, Any]:
+    real_scenes = 0
+    for pair in assets_map if isinstance(assets_map, list) else []:
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            continue
+        if all(
+            isinstance(path, str)
+            and os.path.isfile(path)
+            and os.path.getsize(path) > 0
+            and not _is_placeholder_asset(path)
+            for path in pair
+        ):
+            real_scenes += 1
+
+    placeholder_scenes = max(0, scene_count - real_scenes)
+    return {
+        "status": "passed" if real_scenes > 0 else "blocked_no_real_visuals",
+        "scene_count": scene_count,
+        "real_visual_scenes": real_scenes,
+        "placeholder_scenes": placeholder_scenes,
+    }
+
+
+def _write_quality_report(final_path: str, report: Dict[str, Any]) -> str:
+    report_path = f"{final_path}.quality.json"
+    temp_path = f"{report_path}.tmp"
+    report_data = dict(report)
+    report_data["video"] = os.path.basename(final_path)
+    report_data["checked_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
+    with open(temp_path, "w", encoding="utf-8") as handle:
+        json.dump(report_data, handle, ensure_ascii=False, indent=2)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temp_path, report_path)
+    return report_path
+
+
 def _is_valid_final_path(value: Any) -> bool:
     """Require a non-empty, probeable MP4 containing both video and audio."""
     if not isinstance(value, str) or not os.path.isfile(value):
@@ -547,6 +594,18 @@ async def generate_one(args, run_index: int = 0):
     if not final_path:
         print("❌ Final video assembly failed.")
         return None
+
+    quality_report = _build_asset_quality_report(assets_map, len(script))
+    state["quality_report"] = quality_report
+    _write_quality_report(final_path, quality_report)
+    _save_state(signature, state)
+
+    if quality_report["status"] == "blocked_no_real_visuals":
+        print("❌ Quality gate blocked this video: no real stock-visual scenes were available.")
+        state["status"] = "quality_blocked"
+        _save_state(signature, state)
+        if args.upload:
+            return None
 
     if args.upload:
         if not _is_valid_final_path(final_path):
