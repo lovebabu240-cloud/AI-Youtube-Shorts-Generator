@@ -2,47 +2,50 @@ name: Generate Short
 
 on:
   schedule:
-    # 09:00 UTC daily
-    - cron: "0 9 * * *"
+    # Run hourly so the pipeline can react soon after a new quota cycle starts.
+    - cron: "0 * * * *"
   workflow_dispatch:
     inputs:
-      topic:
-        description: "Topic to use (leave empty to let the AI pick one)"
+      count:
+        description: "Maximum videos to try this run"
         required: false
+        default: "3"
         type: string
-      runs:
-        description: "How many videos to generate"
+      lang:
+        description: "Language for generated videos"
         required: false
-        default: "1"
-        type: string
-      voice:
-        description: "edge-tts voice"
-        required: false
-        default: "en-US-AvaNeural"
-        type: string
-      upload:
-        description: "Upload the result to YouTube"
+        default: "pt-BR"
+        type: choice
+        options:
+          - pt-BR
+          - en
+      generate_only:
+        description: "Only generate, skip upload"
         required: false
         default: false
         type: boolean
-      privacy:
-        description: "Privacy status for uploads"
+      upload_only:
+        description: "Only upload pending videos"
         required: false
-        default: "private"
-        type: choice
-        options:
-          - private
-          - unlisted
-          - public
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ai-youtube-shorts-generator
+  cancel-in-progress: false
 
 jobs:
   generate:
     runs-on: ubuntu-latest
-    # Rendering 9 scenes plus the final stitch takes a while on a hosted runner.
     timeout-minutes: 60
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-python@v5
         with:
@@ -61,41 +64,58 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          AUTOMATION_TIMEZONE: ${{ vars.AUTOMATION_TIMEZONE || 'Asia/Kolkata' }}
+          AUTOMATION_CYCLE_MODE: ${{ vars.AUTOMATION_CYCLE_MODE || 'daily' }}
+          AUTOMATION_TARGET_VIDEOS: ${{ vars.AUTOMATION_TARGET_VIDEOS || '1' }}
+          AUTOMATION_MAX_VIDEOS: ${{ vars.AUTOMATION_MAX_VIDEOS || '3' }}
+          AUTOMATION_MAX_GENERATION_ATTEMPTS: ${{ vars.AUTOMATION_MAX_GENERATION_ATTEMPTS || '3' }}
         run: python main.py --check
 
-      - name: Generate
+      - name: Run automation
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
-          # Passed as env rather than interpolated into the script, so a topic
-          # containing shell metacharacters cannot break out of the command.
-          INPUT_TOPIC: ${{ inputs.topic }}
-          INPUT_RUNS: ${{ inputs.runs || '1' }}
-          INPUT_VOICE: ${{ inputs.voice || 'en-US-AvaNeural' }}
-          INPUT_UPLOAD: ${{ inputs.upload }}
-          INPUT_PRIVACY: ${{ inputs.privacy || 'private' }}
+          AUTOMATION_TIMEZONE: ${{ vars.AUTOMATION_TIMEZONE || 'Asia/Kolkata' }}
+          AUTOMATION_CYCLE_MODE: ${{ vars.AUTOMATION_CYCLE_MODE || 'daily' }}
+          AUTOMATION_TARGET_VIDEOS: ${{ vars.AUTOMATION_TARGET_VIDEOS || '1' }}
+          AUTOMATION_MAX_VIDEOS: ${{ vars.AUTOMATION_MAX_VIDEOS || '3' }}
+          AUTOMATION_MAX_GENERATION_ATTEMPTS: ${{ vars.AUTOMATION_MAX_GENERATION_ATTEMPTS || '3' }}
+          INPUT_COUNT: ${{ inputs.count || '3' }}
+          INPUT_LANG: ${{ inputs.lang || 'pt-BR' }}
+          INPUT_GENERATE_ONLY: ${{ inputs.generate_only }}
+          INPUT_UPLOAD_ONLY: ${{ inputs.upload_only }}
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
         run: |
-          ARGS=(--runs "$INPUT_RUNS" --voice "$INPUT_VOICE")
-          if [ -n "$INPUT_TOPIC" ]; then
-            ARGS+=(--topic "$INPUT_TOPIC")
+          ARGS=(--count "$INPUT_COUNT" --lang "$INPUT_LANG")
+          if [ "$INPUT_GENERATE_ONLY" = "true" ]; then
+            ARGS+=(--generate-only)
           fi
-          if [ "$INPUT_UPLOAD" = "true" ]; then
-            ARGS+=(--upload --privacy "$INPUT_PRIVACY")
+          if [ "$INPUT_UPLOAD_ONLY" = "true" ]; then
+            ARGS+=(--upload-only)
           fi
-          python main.py "${ARGS[@]}"
+          python daily_pipeline.py "${ARGS[@]}"
+
+      - name: Persist automation state
+        if: always()
+        env:
+          BRANCH_NAME: ${{ github.ref_name }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          if ! git diff --quiet -- automation_state.json assets/final/upload_history.json assets/final/metadata_review.json; then
+            git add automation_state.json assets/final/upload_history.json assets/final/metadata_review.json
+            git commit -m "chore: persist automation state [skip ci]" || true
+            git push origin HEAD:${BRANCH_NAME} || true
+          fi
 
       - name: Upload video
-        # Publish whatever rendered, even if a later run in a batch failed.
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: short-${{ github.run_id }}
           path: assets/final/*.mp4
-          # A failed generate already fails the job; erroring here too would
-          # just bury the real cause under a second, misleading error.
           if-no-files-found: warn
           retention-days: 14
