@@ -1,0 +1,85 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from modules import automation_budget
+from modules.brain import _metadata_cache_key
+import upload_scheduled
+
+
+class ReliabilityRegressionTests(unittest.TestCase):
+    def _valid_state_payload(self):
+        return {
+            "timezone": automation_budget.DEFAULT_TIMEZONE,
+            "cycle_mode": automation_budget.DEFAULT_CYCLE_MODE,
+            "cycle_key": automation_budget._cycle_key(),
+            "target_videos": 1,
+            "max_videos": 3,
+            "max_generation_attempts": 3,
+            "generated_attempts_today": 2,
+            "published_today": 1,
+            "last_run_at": "",
+            "last_generation_at": "",
+            "last_publish_at": "",
+            "notes": "",
+        }
+
+    def test_quota_state_save_is_atomic_and_round_trips(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            state_path = Path(temp_dir) / "automation_state.json"
+            state = automation_budget.AutomationState(
+                cycle_key=automation_budget._cycle_key(),
+                generated_attempts_today=2,
+                published_today=1,
+            )
+
+            with patch.object(automation_budget, "STATE_FILE", state_path):
+                state.save()
+                loaded = automation_budget.AutomationState.load()
+
+            self.assertEqual(loaded.generated_attempts_today, 2)
+            self.assertEqual(loaded.published_today, 1)
+            self.assertTrue(state_path.exists())
+            self.assertFalse(Path(str(state_path) + ".tmp").exists())
+
+    def test_negative_quota_counter_fails_closed(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            state_path = Path(temp_dir) / "automation_state.json"
+            payload = self._valid_state_payload()
+            payload["published_today"] = -1
+            state_path.write_text(json.dumps(payload), encoding="utf-8")
+
+            with patch.object(automation_budget, "STATE_FILE", state_path):
+                with self.assertRaises(RuntimeError):
+                    automation_budget.AutomationState.load()
+
+    def test_missing_counter_on_existing_cycle_fails_closed(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            state_path = Path(temp_dir) / "automation_state.json"
+            payload = self._valid_state_payload()
+            del payload["published_today"]
+            state_path.write_text(json.dumps(payload), encoding="utf-8")
+
+            with patch.object(automation_budget, "STATE_FILE", state_path):
+                with self.assertRaises(RuntimeError):
+                    automation_budget.AutomationState.load()
+
+    def test_metadata_cache_key_normalizes_narration_whitespace(self):
+        first = _metadata_cache_key("Test Topic", "Line one   line two")
+        second = _metadata_cache_key("test topic", "LINE ONE\nline two")
+        self.assertEqual(first, second)
+
+    def test_corrupt_upload_history_blocks_publishing(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            history_path = Path(temp_dir) / "upload_history.json"
+            history_path.write_text("{broken json", encoding="utf-8")
+
+            with patch.object(upload_scheduled, "HISTORY_FILE", str(history_path)):
+                with self.assertRaises(RuntimeError):
+                    upload_scheduled.load_history()
+
+
+if __name__ == "__main__":
+    unittest.main()
