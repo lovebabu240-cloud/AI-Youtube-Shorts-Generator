@@ -86,7 +86,9 @@ class ContentQualityGateTests(unittest.TestCase):
         self.assertLess(result["score"], 70)
         self.assertIn("weak_title", result["issues"])
         self.assertIn("missing_shorts", result["issues"])
-        self.assertIn("missing_tags", result["issues"])
+        self.assertIn("short_description", result["issues"])
+        self.assertIn("too_few_tags", result["issues"])
+        self.assertIn("tags_not_lowercase", result["issues"])
 
     def test_brain_metadata_score_passes_strong_copy(self):
         metadata = {
