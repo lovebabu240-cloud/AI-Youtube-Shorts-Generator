@@ -8,6 +8,7 @@ from modules import automation_budget
 from modules.brain import _metadata_cache_key
 import upload_scheduled
 import daily_pipeline
+from modules import publisher
 from modules.uploader import UploadOutcomeUncertain
 
 
@@ -171,6 +172,60 @@ class ReliabilityRegressionTests(unittest.TestCase):
 
             with patch.object(daily_pipeline, "UNCERTAIN_FILE", str(uncertain_path)):
                 self.assertEqual(daily_pipeline._available_publish_slots(state), 2)
+
+
+    def test_direct_publisher_refuses_unresolved_hash(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            ledger_path = Path(temp_dir) / "upload_ledger.json"
+            ledger_path.write_text(
+                json.dumps({"abc123": {"status": "in_progress"}}),
+                encoding="utf-8",
+            )
+            video_path = Path(temp_dir) / "video.mp4"
+            video_path.write_bytes(b"test")
+            uploader = object.__new__(publisher.YouTubeUploader)
+
+            with patch.object(publisher, "UPLOAD_LEDGER_PATH", str(ledger_path)), patch.object(
+                publisher, "_probe_video", return_value={}
+            ), patch.object(publisher, "_file_hash", return_value="abc123"):
+                with self.assertRaisesRegex(RuntimeError, "unresolved"):
+                    uploader.upload(
+                        str(video_path),
+                        title="Test",
+                        description="Test",
+                    )
+
+    def test_direct_publisher_corrupt_ledger_fails_closed(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            ledger_path = Path(temp_dir) / "upload_ledger.json"
+            ledger_path.write_text("{bad json", encoding="utf-8")
+            with patch.object(publisher, "UPLOAD_LEDGER_PATH", str(ledger_path)):
+                with self.assertRaisesRegex(RuntimeError, "refusing duplicate uploads"):
+                    publisher._load_ledger()
+
+    def test_ci_reservation_is_pushed_before_scheduled_upload(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            ledger_path = Path(temp_dir) / "upload_uncertain.json"
+            ledger_path.write_text("[]", encoding="utf-8")
+            completed = [
+                __import__("subprocess").CompletedProcess([], 0, "", ""),
+                __import__("subprocess").CompletedProcess([], 1, "", ""),
+                __import__("subprocess").CompletedProcess([], 0, "", ""),
+                __import__("subprocess").CompletedProcess([], 0, "", ""),
+            ]
+            with patch.dict(
+                "os.environ",
+                {"GITHUB_ACTIONS": "true", "GITHUB_REF_NAME": "Main"},
+                clear=False,
+            ), patch.object(upload_scheduled, "PROJECT_DIR", temp_dir), patch.object(
+                upload_scheduled, "UNCERTAIN_FILE", str(ledger_path)
+            ), patch.object(
+                upload_scheduled.subprocess, "run", side_effect=completed
+            ) as run:
+                upload_scheduled._persist_upload_reservation()
+
+            commands = [call.args[0] for call in run.call_args_list]
+            self.assertEqual(commands[-1], ["git", "push", "origin", "HEAD:Main"])
 
 
 if __name__ == "__main__":
