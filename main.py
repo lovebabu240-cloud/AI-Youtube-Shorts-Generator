@@ -117,10 +117,21 @@ def _is_lock_stale(lock_info: Dict[str, Any]) -> bool:
 def _acquire_run_lock() -> bool:
     _ensure_checkpoint_dir()
 
-    lock_info = _read_run_lock()
-    if lock_info:
-        if _is_lock_stale(lock_info):
-            stale_pid = lock_info.get("pid")
+    if os.path.exists(RUN_LOCK_FILE):
+        lock_info = _read_run_lock()
+        if lock_info:
+            stale = _is_lock_stale(lock_info)
+        else:
+            # An empty/malformed file may be a just-created lock whose owner
+            # has not written metadata yet. Reclaim only after the stale age.
+            try:
+                lock_age = datetime.now(timezone.utc).timestamp() - os.path.getmtime(RUN_LOCK_FILE)
+                stale = lock_age >= LOCK_STALE_SECONDS
+            except OSError:
+                return False
+
+        if stale:
+            stale_pid = lock_info.get("pid") if lock_info else None
             stale_note = f" from PID {stale_pid}" if stale_pid else ""
             print(f"⚠️ Reclaiming stale run lock{stale_note}.")
             try:
