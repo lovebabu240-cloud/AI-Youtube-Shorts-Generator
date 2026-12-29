@@ -154,6 +154,26 @@ def _generate(prompt, retries=4):
 
 
 class ContentBrain:
+    @staticmethod
+    def _is_valid_script(script_data) -> bool:
+        if not isinstance(script_data, list) or not script_data:
+            return False
+        for scene in script_data:
+            if not isinstance(scene, dict):
+                return False
+            if not str(scene.get("text", "")).strip():
+                return False
+        return True
+
+    @staticmethod
+    def _is_valid_metadata(metadata) -> bool:
+        if not isinstance(metadata, dict):
+            return False
+        title = str(metadata.get("title", "")).strip()
+        description = str(metadata.get("description", "")).strip()
+        tags = metadata.get("tags")
+        return bool(title) and bool(description) and isinstance(tags, list)
+
     def get_trending_topic(self):
         """
         In a full build, this would scrape Google Trends or Twitter.
@@ -195,7 +215,7 @@ class ContentBrain:
         cache_key = _cache_key(topic, lang)
         cache_path = _cache_path(SCRIPT_CACHE_DIR, cache_key)
         cached = _load_json_file(cache_path)
-        if cached and isinstance(cached.get("script"), list):
+        if cached and self._is_valid_script(cached.get("script")):
             print(f"♻️ Reusing cached script for {lang}: {topic}")
             return cached["script"]
 
@@ -247,7 +267,7 @@ To keep retention high, we need TWO different stock videos for every single scen
                 clean_text = (response.text or "").replace('```json', '').replace('```', '').strip()
                 script_data = json.loads(clean_text)
                 script_data = self._sanitize(script_data)
-                if script_data:
+                if script_data and self._is_valid_script(script_data):
                     _save_json_file(cache_path, {"script": script_data})
                     return script_data
                 print(f"   ⚠️ Script had no usable scenes (attempt {attempt + 1}/3).")
@@ -266,7 +286,7 @@ To keep retention high, we need TWO different stock videos for every single scen
         cache_path = _cache_path(METADATA_CACHE_DIR, cache_key)
 
         cached = _load_json_file(cache_path)
-        if cached and isinstance(cached.get("title"), str) and cached.get("title").strip():
+        if cached and self._is_valid_metadata(cached):
             print(f"♻️ Reusing cached metadata for: {topic}")
             return cached
 
@@ -300,7 +320,7 @@ Return ONLY strict JSON:
             _save_json_file(cache_path, fallback)
             return fallback
 
-        if not isinstance(metadata, dict) or not str(metadata.get('title', '')).strip():
+        if not self._is_valid_metadata(metadata):
             print("   ⚠️ Metadata had no usable title. Using the topic as the title.")
             _save_json_file(cache_path, fallback)
             return fallback
