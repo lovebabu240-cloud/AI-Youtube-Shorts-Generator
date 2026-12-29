@@ -9,6 +9,7 @@ from modules.brain import _metadata_cache_key
 import upload_scheduled
 import daily_pipeline
 from modules import publisher
+from modules import asset_manager
 from modules import uploader as api_uploader
 from modules.uploader import UploadOutcomeUncertain
 
@@ -353,6 +354,30 @@ class ReliabilityRegressionTests(unittest.TestCase):
         self.assertEqual(publisher.UPLOAD_CHUNK_SIZE_BYTES, api_uploader.CHUNK_SIZE)
         self.assertEqual(publisher.UPLOAD_CHUNK_SIZE_BYTES % (256 * 1024), 0)
         self.assertGreater(publisher.MAX_UPLOAD_RETRIES, 0)
+
+
+    def test_asset_manager_reuses_valid_cache_without_pexels_url(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            cached = Path(temp_dir) / "scene_1_cached_a.mp4"
+            cached.write_bytes(b"cached video")
+            manager = object.__new__(asset_manager.AssetManager)
+            manager.assets_dir = temp_dir
+
+            with patch.object(
+                asset_manager.AssetManager, "_is_usable_video_file", return_value=True
+            ), patch.object(asset_manager.requests, "get") as get:
+                result = manager.download_video(None, cached.name)
+
+            self.assertEqual(result, str(cached))
+            get.assert_not_called()
+
+    def test_asset_manager_does_not_request_download_without_url_or_cache(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            manager = object.__new__(asset_manager.AssetManager)
+            manager.assets_dir = temp_dir
+            with patch.object(asset_manager.requests, "get") as get:
+                self.assertIsNone(manager.download_video(None, "missing.mp4"))
+            get.assert_not_called()
 
 
 if __name__ == "__main__":
