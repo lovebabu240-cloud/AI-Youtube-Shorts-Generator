@@ -107,10 +107,13 @@ def _uncertain_upload_names() -> Set[str]:
             data = json.load(handle)
         if not isinstance(data, list):
             return set(_list_final_videos())
+        uploaded = _load_uploaded_names()
         return {
             entry["filename"]
             for entry in data
-            if isinstance(entry, dict) and isinstance(entry.get("filename"), str)
+            if isinstance(entry, dict)
+            and isinstance(entry.get("filename"), str)
+            and entry["filename"] not in uploaded
         }
     except Exception:
         # Do not count an uncertain/corrupt ledger item as automatically retryable.
@@ -121,9 +124,7 @@ def _uncertain_upload_count() -> int:
     if not os.path.exists(UNCERTAIN_FILE):
         return 0
     try:
-        with open(UNCERTAIN_FILE, "r", encoding="utf-8") as handle:
-            data = json.load(handle)
-        return len(data) if isinstance(data, list) else -1
+        return len(_uncertain_upload_names())
     except Exception:
         return -1
 
