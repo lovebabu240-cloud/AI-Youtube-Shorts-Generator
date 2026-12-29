@@ -175,7 +175,11 @@ async def run_daily_pipeline(count: int = 2, generate_only: bool = False, upload
     if pending_before and publish_slots > 0:
         log(f"\n📤 [ETAPA 0] Existem {pending_before} vídeo(s) pendente(s). Subindo antes de gerar novos.")
         before_history = _load_json_list_len(HISTORY_FILE)
-        upload_result = upload_batch(count=publish_slots)
+        try:
+            upload_result = upload_batch(count=publish_slots)
+        except Exception as exc:
+            upload_result = 1
+            log(f"❌ [ETAPA 0] Upload falhou antes de concluir: {exc}")
         published = _record_published(state, before_history)
         log(f"✅ [ETAPA 0] Publicados agora: {published}")
         if isinstance(upload_result, int) and upload_result != 0:
@@ -271,7 +275,11 @@ async def run_daily_pipeline(count: int = 2, generate_only: bool = False, upload
 
     log(f"\n📤 [ETAPA 2/3 & 3/3] Enviando vídeos pendentes/gerados para o YouTube Shorts...")
     before_history = _load_json_list_len(HISTORY_FILE)
-    res = upload_batch(count=publish_slots)
+    try:
+        res = upload_batch(count=publish_slots)
+    except Exception as exc:
+        res = 1
+        log(f"❌ [ETAPA 2/3 & 3/3] Upload falhou antes de concluir: {exc}")
     published = _record_published(state, before_history)
     log(f"✅ [ETAPA 2/3 & 3/3] Publicados agora: {published}")
 
