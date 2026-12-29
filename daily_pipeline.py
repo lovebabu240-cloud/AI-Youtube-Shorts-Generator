@@ -9,6 +9,7 @@ Uso:
     python daily_pipeline.py --count 2          # Gerar e publicar até 2 vídeos agora
     python daily_pipeline.py --generate-only    # Apenas gerar sem subir
     python daily_pipeline.py --upload-only      # Apenas subir pendentes
+    python daily_pipeline.py --self-check       # Verifica saúde do pipeline e grava relatório
 """
 
 from __future__ import annotations
@@ -17,8 +18,10 @@ import argparse
 import asyncio
 import json
 import os
+import shutil
 import sys
-from typing import Set
+from datetime import datetime
+from typing import Any, Dict, Set
 
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, PROJECT_DIR)
@@ -29,6 +32,7 @@ from modules.automation_budget import AutomationState
 
 FINAL_DIR = os.path.join(PROJECT_DIR, "assets", "final")
 HISTORY_FILE = os.path.join(FINAL_DIR, "upload_history.json")
+HEALTH_FILE = os.path.join(FINAL_DIR, "automation_health.json")
 
 
 def _read_json(path: str):
@@ -39,6 +43,14 @@ def _read_json(path: str):
             return json.load(handle)
     except Exception:
         return None
+
+
+def _write_json(path: str, payload: Any) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp_path = f"{path}.tmp"
+    with open(tmp_path, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, ensure_ascii=False, indent=2)
+    os.replace(tmp_path, path)
 
 
 def _load_json_list_len(path: str) -> int:
@@ -91,6 +103,66 @@ def _record_published(state: AutomationState, before_history_count: int) -> int:
     return new_published
 
 
+def _write_health_report(status: str, state: AutomationState, **extra: Any) -> None:
+    report = {
+        "timestamp": datetime.now().isoformat(timespec="seconds"),
+        "status": status,
+        "state": state.summarize(),
+        "pending_videos": _pending_video_count(),
+        "final_videos": len(_list_final_videos()),
+        "history_entries": _load_json_list_len(HISTORY_FILE),
+        "ffmpeg": shutil.which("ffmpeg") is not None,
+        "ffprobe": shutil.which("ffprobe") is not None,
+        **extra,
+    }
+    _write_json(HEALTH_FILE, report)
+
+
+async def run_self_check() -> int:
+    state = AutomationState.load()
+    log("\n" + "═" * 60)
+    log("🩺 INICIANDO SELF-CHECK DO PIPELINE")
+    log(f"📦 Estado atual: {state.summarize()}")
+    log("═" * 60)
+
+    problems = []
+    if shutil.which("ffmpeg") is None:
+        problems.append("ffmpeg not found")
+    if shutil.which("ffprobe") is None:
+        problems.append("ffprobe not found")
+
+    main_check_code = 1
+    try:
+        main_check_code = await main_async(parse_main_args(["--check"]))
+    except Exception as exc:
+        problems.append(f"main check raised: {exc}")
+
+    if main_check_code != 0:
+        problems.append("main preflight failed")
+
+    pending = _pending_video_count()
+    final_videos = len(_list_final_videos())
+    history_entries = _load_json_list_len(HISTORY_FILE)
+    status = "healthy" if not problems else "degraded"
+    _write_health_report(
+        status,
+        state,
+        check_type="self_check",
+        problems=problems,
+        main_check_code=main_check_code,
+        pending_videos=pending,
+        final_videos=final_videos,
+        history_entries=history_entries,
+    )
+
+    if problems:
+        log(f"⚠️ SELF-CHECK COM PROBLEMAS: {', '.join(problems)}")
+        return 1
+
+    log("✅ Self-check concluído sem problemas.")
+    return 0
+
+
 async def run_daily_pipeline(count: int = 2, generate_only: bool = False, upload_only: bool = False, lang: str = "pt-BR"):
     state = AutomationState.load()
     log("\n" + "═" * 60)
@@ -110,18 +182,37 @@ async def run_daily_pipeline(count: int = 2, generate_only: bool = False, upload
             log("⚠️ [ETAPA 0] Upload retornou alerta, mas o pipeline continua.")
 
     if upload_only:
+        _write_health_report(
+            "upload_only_complete",
+            state,
+            check_type="upload_only",
+            pending_before=pending_before,
+            published_today=state.published_today,
+        )
         log("✨ Etapa de upload concluída (--upload-only ativo).")
         return 0
 
     if state.remaining_publish_slots <= 0 or state.remaining_generation_attempts <= 0:
         log("⏸️ Orçamento do ciclo atual esgotado ou insuficiente para nova geração.")
         state.save()
+        _write_health_report(
+            "budget_exhausted",
+            state,
+            check_type="pipeline",
+            pending_before=pending_before,
+        )
         return 0
 
     generation_count = state.plan_generation_count(count)
     if generation_count <= 0:
         log("⏸️ Nenhuma geração planejada para este ciclo.")
         state.save()
+        _write_health_report(
+            "nothing_planned",
+            state,
+            check_type="pipeline",
+            pending_before=pending_before,
+        )
         return 0
 
     if not generate_only:
@@ -145,11 +236,24 @@ async def run_daily_pipeline(count: int = 2, generate_only: bool = False, upload
         except Exception as e:
             state.record_generation_attempt(generation_count)
             state.save()
+            _write_health_report(
+                "generation_error",
+                state,
+                check_type="pipeline",
+                pending_before=pending_before,
+                error=str(e),
+            )
             log(f"❌ [ETAPA 1/3] Erro durante a geração de vídeos: {e}")
             if generate_only:
                 return 1
 
     if generate_only:
+        _write_health_report(
+            "generate_only_complete",
+            state,
+            check_type="generate_only",
+            pending_before=pending_before,
+        )
         log("✨ Etapa de geração concluída (--generate-only ativo).")
         return 0
 
@@ -157,6 +261,12 @@ async def run_daily_pipeline(count: int = 2, generate_only: bool = False, upload
     if publish_slots <= 0:
         log("⏸️ Sem slots de publicação restantes neste ciclo; pulando upload.")
         state.save()
+        _write_health_report(
+            "no_publish_slots",
+            state,
+            check_type="pipeline",
+            pending_before=pending_before,
+        )
         return 0
 
     log(f"\n📤 [ETAPA 2/3 & 3/3] Enviando vídeos pendentes/gerados para o YouTube Shorts...")
@@ -164,6 +274,15 @@ async def run_daily_pipeline(count: int = 2, generate_only: bool = False, upload
     res = upload_batch(count=publish_slots)
     published = _record_published(state, before_history)
     log(f"✅ [ETAPA 2/3 & 3/3] Publicados agora: {published}")
+
+    _write_health_report(
+        "completed" if res == 0 else "partial_failure",
+        state,
+        check_type="pipeline",
+        pending_before=pending_before,
+        published_now=published,
+        exit_code=res,
+    )
 
     log("\n" + "═" * 60)
     log("🎉 PIPELINE DIÁRIO CONCLUÍDO!")
@@ -178,12 +297,16 @@ def main():
     parser.add_argument("--generate-only", action="store_true", help="Apenas gerar vídeos, sem fazer upload")
     parser.add_argument("--upload-only", action="store_true", help="Apenas fazer upload dos vídeos pendentes")
     parser.add_argument("--status", action="store_true", help="Ver status dos vídeos e histórico")
+    parser.add_argument("--self-check", action="store_true", help="Executa validações locais e grava relatório de saúde")
 
     args = parser.parse_args()
 
     if args.status:
         show_status()
         return 0
+
+    if args.self_check:
+        return asyncio.run(run_self_check())
 
     return asyncio.run(run_daily_pipeline(
         count=args.count,
