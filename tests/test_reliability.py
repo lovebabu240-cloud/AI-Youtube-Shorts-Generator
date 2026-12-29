@@ -8,6 +8,7 @@ from modules import automation_budget
 from modules.brain import _metadata_cache_key
 import upload_scheduled
 import daily_pipeline
+from modules.uploader import UploadOutcomeUncertain
 
 
 class ReliabilityRegressionTests(unittest.TestCase):
@@ -81,12 +82,14 @@ class ReliabilityRegressionTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     upload_scheduled.load_history()
 
-    def test_scheduled_uploader_skips_placeholder_only_video(self):
+    def test_scheduled_uploader_skips_placeholder_and_uncertain_videos(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             video_dir = Path(temp_dir)
             blocked_video = video_dir / "black_screen.mp4"
+            uncertain_video = video_dir / "uncertain.mp4"
             normal_video = video_dir / "normal.mp4"
             blocked_video.write_bytes(b"test")
+            uncertain_video.write_bytes(b"test")
             normal_video.write_bytes(b"test")
 
             quality_path = Path(str(blocked_video) + ".quality.json")
@@ -101,11 +104,34 @@ class ReliabilityRegressionTests(unittest.TestCase):
             )
             history_path = video_dir / "upload_history.json"
             history_path.write_text("[]", encoding="utf-8")
+            uncertain_path = video_dir / "upload_uncertain.json"
+            uncertain_path.write_text(
+                json.dumps([{"filename": "uncertain.mp4", "status": "uncertain"}]),
+                encoding="utf-8",
+            )
 
             with patch.object(upload_scheduled, "VIDEO_DIR", str(video_dir)), patch.object(
                 upload_scheduled, "HISTORY_FILE", str(history_path)
-            ):
+            ), patch.object(upload_scheduled, "UNCERTAIN_FILE", str(uncertain_path)):
                 self.assertEqual(upload_scheduled.get_pending_videos(), ["normal.mp4"])
+
+    def test_corrupt_uncertain_upload_ledger_fails_closed(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            uncertain_path = Path(temp_dir) / "upload_uncertain.json"
+            uncertain_path.write_text("{broken json", encoding="utf-8")
+            with patch.object(upload_scheduled, "UNCERTAIN_FILE", str(uncertain_path)):
+                with self.assertRaises(RuntimeError):
+                    upload_scheduled.load_uncertain_uploads()
+
+    def test_upload_outcome_uncertain_is_classified_separately(self):
+        with patch.object(
+            upload_scheduled,
+            "upload_video",
+            side_effect=UploadOutcomeUncertain("ambiguous response"),
+        ):
+            response, error = upload_scheduled._upload_with_retry(None, "video.mp4", {}, "en")
+        self.assertIsNone(response)
+        self.assertTrue(error.startswith("UNCERTAIN::"))
 
 
     def test_daily_pipeline_counts_blocked_quality_reports(self):
