@@ -9,7 +9,9 @@ import random
 import pickle
 import json
 import subprocess
+import httplib2
 
+from google_auth_httplib2 import AuthorizedHttp
 from google_auth_oauthlib.flow import InstalledAppFlow
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
@@ -21,6 +23,23 @@ from googleapiclient.errors import HttpError
 # Escopos necessários para upload no YouTube
 SCOPES = ['https://www.googleapis.com/auth/youtube.upload']
 TOKEN_URI = "https://oauth2.googleapis.com/token"
+
+
+def _youtube_request_timeout() -> float:
+    try:
+        value = float(os.getenv("YOUTUBE_REQUEST_TIMEOUT_SECONDS", "60"))
+        return value if value > 0 else 60.0
+    except (TypeError, ValueError):
+        return 60.0
+
+
+def _build_youtube_client(credentials):
+    timeout = _youtube_request_timeout()
+    authorized_http = AuthorizedHttp(
+        credentials,
+        http=httplib2.Http(timeout=timeout),
+    )
+    return build("youtube", "v3", http=authorized_http, cache_discovery=False)
 
 
 class UploadOutcomeUncertain(RuntimeError):
@@ -102,8 +121,8 @@ def authenticate():
                 token_uri=TOKEN_URI,
                 scopes=SCOPES,
             )
-            creds.refresh(Request())
-            youtube = build("youtube", "v3", credentials=creds, cache_discovery=False)
+            creds.refresh(Request(timeout=_youtube_request_timeout()))
+            youtube = _build_youtube_client(creds)
             print("✅ Autenticado com refresh token (modo headless).")
             return youtube
         except Exception as exc:
@@ -129,7 +148,7 @@ def authenticate():
         if creds and creds.expired and creds.refresh_token:
             print("🔄 Atualizando token de acesso expirado...")
             try:
-                creds.refresh(Request())
+                creds.refresh(Request(timeout=_youtube_request_timeout()))
             except Exception as e:
                 print(f"⚠️  Falha ao atualizar token: {e}")
                 print("🔑 Será necessário autenticar novamente.")
@@ -174,7 +193,7 @@ def authenticate():
         except Exception as e:
             print(f"⚠️  Aviso: Não foi possível salvar o token: {e}")
 
-    youtube = build('youtube', 'v3', credentials=creds)
+    youtube = _build_youtube_client(creds)
     print("✅ Autenticado com sucesso na API do YouTube!")
     return youtube
 
