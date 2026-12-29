@@ -49,7 +49,7 @@ jobs:
           fetch-depth: 0
 
       - name: Find latest pending-video artifact
-        id: previous-pending
+        id: previous_pending
         uses: actions/github-script@v7
         with:
           script: |
@@ -86,11 +86,11 @@ jobs:
             core.info("No previous pending-video artifact found.");
 
       - name: Restore pending videos from previous run
-        if: steps.previous-pending.outputs.run_id != ''
+        if: steps.previous_pending.outputs.run_id != ''
         uses: actions/download-artifact@v4
         with:
-          name: ${{ steps.previous-pending.outputs.artifact_name }}
-          run-id: ${{ steps.previous-pending.outputs.run_id }}
+          name: ${{ steps.previous_pending.outputs.artifact_name }}
+          run-id: ${{ steps.previous_pending.outputs.run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           repository: ${{ github.repository }}
           path: assets/final
@@ -149,7 +149,7 @@ jobs:
           python daily_pipeline.py --count "$INPUT_COUNT" --lang "$INPUT_LANG" --generate-only
 
       - name: Stage pending videos for the next run
-        id: stage-pending
+        id: stage_pending
         if: always()
         run: |
           mkdir -p .pending-artifacts
@@ -201,7 +201,7 @@ jobs:
           PY
 
       - name: Upload pending videos for the next run
-        id: pending-artifact-upload
+        id: pending_artifact_upload
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -213,7 +213,7 @@ jobs:
           retention-days: 14
 
       - name: Upload pending videos to YouTube
-        if: ${{ always() && !inputs.generate_only && steps.stage-pending.outcome == 'success' && steps.pending-artifact-upload.outcome == 'success' }}
+        if: ${{ always() && !inputs.generate_only && steps.stage_pending.outcome == 'success' && steps.pending_artifact_upload.outcome == 'success' }}
         env:
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
