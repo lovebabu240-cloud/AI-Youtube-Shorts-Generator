@@ -184,11 +184,17 @@ def _pending_video_count() -> int:
     return publishable
 
 
-def _record_generated(state: AutomationState, before_videos: Set[str]) -> int:
+def _record_generated(
+    state: AutomationState,
+    before_videos: Set[str],
+    attempted_count: int,
+) -> int:
     after_videos = _list_final_videos()
     new_files = len(after_videos - before_videos)
-    effective = new_files if new_files > 0 else 1
-    state.record_generation_attempt(effective)
+
+    # Charge every planned run, not only successful files. Otherwise a failing
+    # batch could repeatedly consume one quota unit while attempting many videos.
+    state.record_generation_attempt(max(0, attempted_count))
     state.save()
     return new_files
 
@@ -364,7 +370,7 @@ async def run_daily_pipeline(count: int = 2, generate_only: bool = False, upload
         main_args = parse_main_args(["--runs", str(generation_count), "--lang", lang])
         try:
             exit_code = await main_async(main_args)
-            new_generated = _record_generated(state, before_videos)
+            new_generated = _record_generated(state, before_videos, generation_count)
             if exit_code == 0:
                 log("✅ [ETAPA 1/3] Geração de vídeos concluída com sucesso!")
             else:
