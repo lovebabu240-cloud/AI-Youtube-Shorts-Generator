@@ -51,7 +51,8 @@ def _cache_key(topic: str, lang: str) -> str:
 
 
 def _metadata_cache_key(topic: str, narration: str) -> str:
-    raw = f"{_normalize_topic(topic)}|{re.sub(r'\\s+', ' ', narration or '').strip().lower()}"
+    normalized_narration = re.sub(r"\s+", " ", narration or "").strip().lower()
+    raw = f"{_normalize_topic(topic)}|{normalized_narration}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
