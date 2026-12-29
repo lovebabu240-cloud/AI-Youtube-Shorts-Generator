@@ -479,5 +479,22 @@ class ReliabilityRegressionTests(unittest.TestCase):
             self.assertEqual(result, [(expected[0], expected[1])])
 
 
+    def test_workflow_persists_pending_videos_before_upload(self):
+        workflow_path = Path(".github/workflows/generate-short.yml")
+        workflow = workflow_path.read_text(encoding="utf-8")
+        generation = workflow.index("python daily_pipeline.py --count \"$INPUT_COUNT\" --lang \"$INPUT_LANG\" --generate-only")
+        stage = workflow.index("name: Stage pending videos for the next run")
+        pending_artifact = workflow.index("name: Upload pending videos for the next run")
+        upload = workflow.index("python daily_pipeline.py --count \"$INPUT_COUNT\" --lang \"$INPUT_LANG\" --upload-only")
+        restore = workflow.index("name: Restore pending videos from previous run")
+
+        self.assertLess(restore, generation)
+        self.assertLess(generation, stage)
+        self.assertLess(stage, pending_artifact)
+        self.assertLess(pending_artifact, upload)
+        self.assertIn("actions: read", workflow)
+        self.assertIn("`short-${run.id}`", workflow)
+
+
 if __name__ == "__main__":
     unittest.main()
