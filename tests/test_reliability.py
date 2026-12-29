@@ -497,5 +497,40 @@ class ReliabilityRegressionTests(unittest.TestCase):
         self.assertIn("name: diagnostics-short-${{ github.run_id }}", workflow)
 
 
+    def test_health_report_preserves_failed_generation_phase_after_successful_upload(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            report_path = Path(temp_dir) / "automation_health.json"
+            state = automation_budget.AutomationState()
+            with patch.dict("os.environ", {"GITHUB_RUN_ID": "run-phase-test"}, clear=False), patch.object(
+                daily_pipeline, "HEALTH_FILE", str(report_path)
+            ), patch.object(daily_pipeline, "_pending_video_count", return_value=0), patch.object(
+                daily_pipeline, "_list_blocked_videos", return_value=set()
+            ), patch.object(daily_pipeline, "_list_final_videos", return_value=set()), patch.object(
+                daily_pipeline, "_load_json_list_len", return_value=0
+            ), patch.object(daily_pipeline, "_uncertain_upload_count", return_value=0):
+                daily_pipeline._write_health_report(
+                    "generate_only_partial_failure",
+                    state,
+                    check_type="generate_only",
+                    generation_exit_code=1,
+                )
+                daily_pipeline._write_health_report(
+                    "upload_only_complete",
+                    state,
+                    check_type="upload_only",
+                    upload_exit_code=0,
+                )
+
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertEqual(report["status"], "partial_failure")
+            self.assertEqual(report["phase_status"], "upload_only_complete")
+            self.assertTrue(
+                any(
+                    phase.get("status") == "generate_only_partial_failure"
+                    for phase in report["phase_history"]
+                )
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
