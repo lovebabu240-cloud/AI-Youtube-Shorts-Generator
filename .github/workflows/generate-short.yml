@@ -133,8 +133,8 @@ jobs:
 
       - name: Validate workflow mode
         env:
-          INPUT_GENERATE_ONLY: ${{ inputs.generate_only }}
-          INPUT_UPLOAD_ONLY: ${{ inputs.upload_only }}
+          INPUT_GENERATE_ONLY: ${{ github.event.inputs.generate_only || 'false' }}
+          INPUT_UPLOAD_ONLY: ${{ github.event.inputs.upload_only || 'false' }}
         run: |
           if [ "$INPUT_GENERATE_ONLY" = "true" ] && [ "$INPUT_UPLOAD_ONLY" = "true" ]; then
             echo "generate_only and upload_only cannot both be enabled."
@@ -142,7 +142,7 @@ jobs:
           fi
 
       - name: Generate videos
-        if: ${{ !inputs.upload_only }}
+        if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.upload_only != 'true' }}
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
@@ -152,8 +152,8 @@ jobs:
           AUTOMATION_TARGET_VIDEOS: ${{ vars.AUTOMATION_TARGET_VIDEOS || '1' }}
           AUTOMATION_MAX_VIDEOS: ${{ vars.AUTOMATION_MAX_VIDEOS || '3' }}
           AUTOMATION_MAX_GENERATION_ATTEMPTS: ${{ vars.AUTOMATION_MAX_GENERATION_ATTEMPTS || '3' }}
-          INPUT_COUNT: ${{ inputs.count || '3' }}
-          INPUT_LANG: ${{ inputs.lang || 'pt-BR' }}
+          INPUT_COUNT: ${{ github.event.inputs.count || '3' }}
+          INPUT_LANG: ${{ github.event.inputs.lang || 'pt-BR' }}
         run: |
           python daily_pipeline.py --count "$INPUT_COUNT" --lang "$INPUT_LANG" --generate-only
 
@@ -222,7 +222,7 @@ jobs:
           retention-days: 14
 
       - name: Upload pending videos to YouTube
-        if: ${{ always() && !inputs.generate_only && steps.stage_pending.outcome == 'success' && steps.pending_artifact_upload.outcome == 'success' }}
+        if: ${{ always() && (github.event_name != 'workflow_dispatch' || github.event.inputs.generate_only != 'true') && steps.stage_pending.outcome == 'success' && steps.pending_artifact_upload.outcome == 'success' }}
         env:
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
@@ -232,8 +232,8 @@ jobs:
           AUTOMATION_TARGET_VIDEOS: ${{ vars.AUTOMATION_TARGET_VIDEOS || '1' }}
           AUTOMATION_MAX_VIDEOS: ${{ vars.AUTOMATION_MAX_VIDEOS || '3' }}
           AUTOMATION_MAX_GENERATION_ATTEMPTS: ${{ vars.AUTOMATION_MAX_GENERATION_ATTEMPTS || '3' }}
-          INPUT_COUNT: ${{ inputs.count || '3' }}
-          INPUT_LANG: ${{ inputs.lang || 'pt-BR' }}
+          INPUT_COUNT: ${{ github.event.inputs.count || '3' }}
+          INPUT_LANG: ${{ github.event.inputs.lang || 'pt-BR' }}
         run: |
           python daily_pipeline.py --count "$INPUT_COUNT" --lang "$INPUT_LANG" --upload-only
 
