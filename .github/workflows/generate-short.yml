@@ -32,6 +32,7 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 concurrency:
   group: ai-youtube-shorts-generator
@@ -46,6 +47,53 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Find latest pending-video artifact
+        id: previous-pending
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const branch = context.ref.replace(/^refs\/heads\//, "");
+            const runs = await github.rest.actions.listWorkflowRuns({
+              owner,
+              repo,
+              workflow_id: "generate-short.yml",
+              branch,
+              status: "completed",
+              per_page: 30,
+            });
+
+            for (const run of runs.data.workflow_runs) {
+              if (run.id === context.runId) continue;
+              const result = await github.rest.actions.listWorkflowRunArtifacts({
+                owner,
+                repo,
+                run_id: run.id,
+                per_page: 100,
+              });
+              const artifact = result.data.artifacts.find(
+                item => item.name === `pending-short-${run.id}` && !item.expired
+              );
+              if (artifact) {
+                core.setOutput("run_id", String(run.id));
+                core.setOutput("artifact_name", artifact.name);
+                core.info(`Found pending video artifact ${artifact.name}`);
+                return;
+              }
+            }
+            core.info("No previous pending-video artifact found.");
+
+      - name: Restore pending videos from previous run
+        if: steps.previous-pending.outputs.run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ steps.previous-pending.outputs.artifact_name }}
+          run-id: ${{ steps.previous-pending.outputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          path: assets/final
 
       - uses: actions/setup-python@v5
         with:
@@ -100,6 +148,68 @@ jobs:
             ARGS+=(--upload-only)
           fi
           python daily_pipeline.py "${ARGS[@]}"
+
+      - name: Stage pending videos for the next run
+        if: always()
+        run: |
+          mkdir -p .pending-artifacts
+          python - <<'PY'
+          import json
+          import os
+          import shutil
+
+          final_dir = "assets/final"
+          stage_dir = ".pending-artifacts"
+          history_path = os.path.join(final_dir, "upload_history.json")
+          history = []
+          if os.path.exists(history_path):
+              try:
+                  with open(history_path, "r", encoding="utf-8") as handle:
+                      history = json.load(handle)
+              except Exception:
+                  history = []
+
+          uploaded = {
+              entry.get("filename") if isinstance(entry, dict) else entry
+              for entry in history
+              if isinstance(entry, (dict, str))
+          }
+          uploaded.discard(None)
+
+          for filename in os.listdir(final_dir) if os.path.isdir(final_dir) else []:
+              if not filename.lower().endswith(".mp4") or filename in uploaded:
+                  continue
+
+              video_path = os.path.join(final_dir, filename)
+              quality_path = f"{video_path}.quality.json"
+              if os.path.exists(quality_path):
+                  try:
+                      with open(quality_path, "r", encoding="utf-8") as handle:
+                          quality = json.load(handle)
+                      if isinstance(quality, dict) and quality.get("status") == "blocked_no_real_visuals":
+                          continue
+                  except Exception:
+                      # Preserve unreadable reports with their video so the next
+                      # run can fail closed and retain it for diagnosis.
+                      pass
+
+              shutil.copy2(video_path, os.path.join(stage_dir, filename))
+              if os.path.exists(quality_path):
+                  shutil.copy2(quality_path, os.path.join(stage_dir, os.path.basename(quality_path)))
+
+          print(f"Staged {len([name for name in os.listdir(stage_dir) if name.lower().endswith('.mp4')])} pending video(s).")
+          PY
+
+      - name: Upload pending videos for the next run
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pending-short-${{ github.run_id }}
+          path: |
+            .pending-artifacts/*.mp4
+            .pending-artifacts/*.quality.json
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Upload video
         if: always()
