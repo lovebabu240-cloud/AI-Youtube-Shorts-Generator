@@ -9,6 +9,7 @@ from typing import Any, Dict, Iterable, List, Optional
 from dotenv import load_dotenv
 from google import genai
 
+from modules.content_optimizer import score_script as score_content_script
 from modules.content_quality import ContentQualityScorer
 
 load_dotenv()
@@ -22,6 +23,7 @@ SCRIPT_CACHE_DIR = os.path.join(os.getcwd(), "assets", "final", "script_cache")
 METADATA_CACHE_DIR = os.path.join(os.getcwd(), "assets", "final", "metadata_cache")
 RECENT_TOPIC_LIMIT = 12
 QUALITY_SCORE_THRESHOLD = 70
+OPTIMIZER_SCORE_THRESHOLD = 0.55
 
 FALLBACK_TOPICS = [
     "Why humans yawn",
@@ -194,6 +196,16 @@ class ContentBrain:
         return f"score={score}, status={status}, issues={issue_text}"
 
     @staticmethod
+    def _optimizer_summary(optimizer: Any) -> str:
+        if optimizer is None:
+            return "score=0.000"
+        return (
+            f"hook={optimizer.hook:.3f}, clarity={optimizer.clarity:.3f}, "
+            f"retention_risk={optimizer.retention_risk:.3f}, visual_variety={optimizer.visual_variety:.3f}, "
+            f"total={optimizer.total:.3f}"
+        )
+
+    @staticmethod
     def _revision_prompt(topic: str, lang_instruction: str, prior_script: List[Dict[str, Any]], quality: Dict[str, Any]) -> str:
         issues = quality.get("issues", []) or []
         issue_block = "\n".join(f"- {issue}" for issue in issues) or "- none"
@@ -255,6 +267,9 @@ Previous draft:
     def _score_script(self, script_data):
         return ContentQualityScorer.score_script(script_data)
 
+    def _score_content(self, script_data):
+        return score_content_script(script_data)
+
     def generate_script(self, topic, lang="pt-BR"):
         """
         Generates a structured JSON script with visual cues.
@@ -267,11 +282,14 @@ Previous draft:
             cached_quality = cached.get("quality")
             if not cached_quality:
                 cached_quality = self._score_script(cached["script"])
-            if cached_quality.get("status") == "passed":
+            cached_content = cached.get("content_score")
+            if cached_content is None:
+                cached_content = self._score_content(cached["script"])
+            if cached_quality.get("status") == "passed" and cached_content.total >= OPTIMIZER_SCORE_THRESHOLD:
                 print(f"♻️ Reusing cached script for {lang}: {topic}")
                 return cached["script"]
             print(
-                f"   ⚠️ Cached script blocked by quality gate ({self._quality_summary(cached_quality)}). Regenerating."
+                f"   ⚠️ Cached script blocked ({self._quality_summary(cached_quality)}; {self._optimizer_summary(cached_content)}). Regenerating."
             )
 
         lang_instruction = "Strictly in PORTUGUESE (Brasil)" if lang == "pt-BR" else "Strictly in ENGLISH"
@@ -319,6 +337,7 @@ To keep retention high, we need TWO different stock videos for every single scen
         prompt = base_prompt
         best_script = None
         best_quality = None
+        best_content = None
 
         for attempt in range(4):
             try:
@@ -331,31 +350,45 @@ To keep retention high, we need TWO different stock videos for every single scen
                     continue
 
                 quality = self._score_script(script_data)
+                content_score = self._score_content(script_data)
                 best_script = script_data
                 best_quality = quality
+                best_content = content_score
 
-                if quality.get("status") == "passed":
-                    _save_json_file(cache_path, {"script": script_data, "quality": quality})
-                    print(f"✅ Script passed quality gate ({self._quality_summary(quality)}).")
+                if quality.get("status") == "passed" and content_score.total >= OPTIMIZER_SCORE_THRESHOLD:
+                    _save_json_file(
+                        cache_path,
+                        {"script": script_data, "quality": quality, "content_score": content_score.__dict__},
+                    )
+                    print(
+                        f"✅ Script passed quality gate ({self._quality_summary(quality)}; {self._optimizer_summary(content_score)})."
+                    )
                     return script_data
 
                 print(
-                    f"   ⚠️ Quality gate blocked script (attempt {attempt + 1}/4; {self._quality_summary(quality)})."
+                    f"   ⚠️ Quality gate blocked script (attempt {attempt + 1}/4; {self._quality_summary(quality)}; {self._optimizer_summary(content_score)})."
                 )
                 prompt = self._revision_prompt(topic, lang_instruction, script_data, quality)
 
             except Exception as e:
                 print(f"   ⚠️ Invalid script response (attempt {attempt + 1}/4): {e}")
 
-        if best_script and best_quality:
+        if best_script and best_quality and best_content:
             print("   ⚠️ Falling back to best available draft after quality retries.")
-            _save_json_file(cache_path, {"script": best_script, "quality": best_quality})
+            _save_json_file(
+                cache_path,
+                {"script": best_script, "quality": best_quality, "content_score": best_content.__dict__},
+            )
             return best_script
 
         print("   ⚠️ Falling back to evergreen script template.")
         fallback_script = self._fallback_script(topic=topic, lang=lang)
         fallback_quality = self._score_script(fallback_script)
-        _save_json_file(cache_path, {"script": fallback_script, "quality": fallback_quality})
+        fallback_content = self._score_content(fallback_script)
+        _save_json_file(
+            cache_path,
+            {"script": fallback_script, "quality": fallback_quality, "content_score": fallback_content.__dict__},
+        )
         return fallback_script
 
     def generate_metadata(self, topic, script_data):
