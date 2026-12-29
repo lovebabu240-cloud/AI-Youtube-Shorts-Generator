@@ -252,6 +252,15 @@ def clean_cache():
         for filename in os.listdir(folder):
             file_path = os.path.join(folder, filename)
 
+            # Checkpoints contain resumable stage state and the active run lock.
+            # Never remove this directory during normal cache cleanup.
+            if (
+                os.path.abspath(folder) == os.path.abspath(os.path.join(os.getcwd(), "assets", "temp"))
+                and filename == "checkpoints"
+            ):
+                print("      Preserving checkpoint directory and active run lock.")
+                continue
+
             try:
                 if os.path.isfile(file_path) or os.path.islink(file_path):
                     os.unlink(file_path)
