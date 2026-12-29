@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import tempfile
 import unittest
@@ -445,6 +446,37 @@ class ReliabilityRegressionTests(unittest.TestCase):
         self.assertEqual(result, 1)
         self.assertEqual(write_report.call_args.args[0], "partial_failure")
         self.assertEqual(write_report.call_args.kwargs["upload_exit_code"], 1)
+
+
+    def test_get_videos_uses_cached_clips_before_pexels_search(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            manager = object.__new__(asset_manager.AssetManager)
+            manager.assets_dir = temp_dir
+            scene = {
+                "id": 1,
+                "visual_1": "neon city",
+                "visual_2": "circuit board",
+            }
+            expected = []
+            for query, suffix in (
+                (scene["visual_1"], "a"),
+                (scene["visual_2"], "b"),
+            ):
+                key = hashlib.sha256(query.casefold().encode("utf-8")).hexdigest()[:12]
+                path = Path(temp_dir) / f"scene_1_{key}_{suffix}.mp4"
+                path.write_bytes(b"cached video")
+                expected.append(str(path))
+
+            with patch.object(asset_manager.AssetManager, "_ensure_placeholder_clip", return_value=None), patch.object(
+                asset_manager.AssetManager, "_is_usable_video_file", return_value=True
+            ), patch.object(
+                asset_manager.AssetManager, "search_video", side_effect=AssertionError("Pexels should not be called")
+            ), patch.object(
+                asset_manager.AssetManager, "download_video", side_effect=AssertionError("download should not be called")
+            ):
+                result = manager.get_videos([scene])
+
+            self.assertEqual(result, [(expected[0], expected[1])])
 
 
 if __name__ == "__main__":
