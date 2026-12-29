@@ -21,6 +21,7 @@ CURIOUS_WORDS = (
 )
 RECENT_PENALTY = 0.3
 NOVELTY_BONUS = 0.2
+PUBLISH_BONUS = 0.08
 
 
 def _normalize_topic(topic: str) -> str:
@@ -158,7 +159,9 @@ def record_publish_event(
 def _topic_performance_score(bucket: Dict[str, Any]) -> float:
     runs = max(int(bucket.get("runs", 0) or 0), 1)
     avg_score = float(bucket.get("score_total", 0.0) or 0.0) / runs
-    return avg_score
+    publish_events = int(bucket.get("publish_events", 0) or 0)
+    publish_bonus = min(publish_events * PUBLISH_BONUS, 0.2)
+    return max(0.0, min(1.0, avg_score + publish_bonus))
 
 
 def rank_topics(candidates: Sequence[str], recent_topics: Iterable[str] | None = None) -> List[Dict[str, Any]]:
