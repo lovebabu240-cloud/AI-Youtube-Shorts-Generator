@@ -1,5 +1,6 @@
 import os
 import random
+import hashlib
 import time
 from typing import Optional, Tuple
 
@@ -252,16 +253,19 @@ class AssetManager:
             scene_id = scene.get('id', len(video_pairs) + 1)
 
             # 1. Get Search Terms
-            query_a = scene.get('visual_1') or scene.get('keywords') or 'abstract'
-            query_b = scene.get('visual_2') or query_a
+            query_a = str(scene.get('visual_1') or scene.get('keywords') or 'abstract').strip()
+            query_b = str(scene.get('visual_2') or query_a).strip()
+            key_a = hashlib.sha256(query_a.casefold().encode("utf-8")).hexdigest()[:12]
+            key_b = hashlib.sha256(query_b.casefold().encode("utf-8")).hexdigest()[:12]
 
-            # 2. Search & Download Clip A
+            # 2. Search & Download Clip A. Query-keyed names prevent one topic
+            # from reusing another topic's scene-number cache.
             url_a = self.search_video(query_a)
-            path_a = self.download_video(url_a, f"scene_{scene_id}_a.mp4") if url_a else None
+            path_a = self.download_video(url_a, f"scene_{scene_id}_{key_a}_a.mp4") if url_a else None
 
             # 3. Search & Download Clip B
             url_b = self.search_video(query_b)
-            path_b = self.download_video(url_b, f"scene_{scene_id}_b.mp4") if url_b else None
+            path_b = self.download_video(url_b, f"scene_{scene_id}_{key_b}_b.mp4") if url_b else None
 
             # 4. Fallback Logic (Self-Healing)
             if not path_a and path_b:
