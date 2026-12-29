@@ -62,6 +62,8 @@ def _topic_stats_bucket(data: Dict[str, Any], topic: str) -> Dict[str, Any]:
             "last_seen": None,
             "last_stage": None,
             "last_title": None,
+            "last_upload_url": None,
+            "publish_events": 0,
             "metrics": {
                 "views": 0.0,
                 "likes": 0.0,
@@ -125,6 +127,29 @@ def record_video_performance(topic: str, **metrics: Any) -> Dict[str, Any]:
             continue
         stored_metrics[key] = float(stored_metrics.get(key, 0.0) or 0.0) + float(incoming or 0.0)
 
+    data[_normalize_topic(topic)] = bucket
+    _save_json(PERFORMANCE_MEMORY_FILE, data)
+    return bucket
+
+
+def record_publish_event(
+    topic: str,
+    *,
+    title: str | None = None,
+    url: str | None = None,
+    stage: str = "uploaded",
+) -> Dict[str, Any]:
+    """Persist a lightweight publish marker without affecting performance scoring."""
+
+    data = load_performance_memory()
+    bucket = _topic_stats_bucket(data, topic)
+    bucket["publish_events"] = int(bucket.get("publish_events", 0) or 0) + 1
+    bucket["last_seen"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    bucket["last_stage"] = stage or bucket.get("last_stage") or "uploaded"
+    if title:
+        bucket["last_title"] = str(title).strip()
+    if url:
+        bucket["last_upload_url"] = str(url).strip()
     data[_normalize_topic(topic)] = bucket
     _save_json(PERFORMANCE_MEMORY_FILE, data)
     return bucket
