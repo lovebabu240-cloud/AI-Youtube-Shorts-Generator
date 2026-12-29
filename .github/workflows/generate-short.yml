@@ -51,6 +51,8 @@ jobs:
       - name: Find latest pending-video artifact
         id: previous_pending
         uses: actions/github-script@v7
+        env:
+          LEGACY_MIGRATION_DONE: ${{ hashFiles('.pending-artifact-migration-v1') != '' }}
         with:
           script: |
             const owner = context.repo.owner;
@@ -73,11 +75,15 @@ jobs:
                 run_id: run.id,
                 per_page: 100,
               });
-              const artifact = result.data.artifacts.find(
+              const pendingArtifact = result.data.artifacts.find(
                 item => item.name === `pending-short-${run.id}` && !item.expired
-              ) || result.data.artifacts.find(
-                item => item.name === `short-${run.id}` && !item.expired
               );
+              const legacyArtifact = process.env.LEGACY_MIGRATION_DONE === "true"
+                ? undefined
+                : result.data.artifacts.find(
+                    item => item.name === `short-${run.id}` && !item.expired
+                  );
+              const artifact = pendingArtifact || legacyArtifact;
               if (artifact) {
                 core.setOutput("run_id", String(run.id));
                 core.setOutput("artifact_name", artifact.name);
@@ -241,6 +247,10 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      - name: Mark pending artifact migration complete
+        if: always()
+        run: touch .pending-artifact-migration-v1
+
       - name: Persist automation reliability state
         if: always()
         env:
@@ -251,6 +261,7 @@ jobs:
 
           for path in \
             automation_state.json \
+            .pending-artifact-migration-v1 \
             assets/final/upload_history.json \
             assets/final/upload_uncertain.json \
             assets/final/automation_run_report.json \
