@@ -18,6 +18,7 @@ from modules.composer import Composer
 load_dotenv()
 
 CHECKPOINT_DIR = os.path.join(os.getcwd(), "assets", "temp", "checkpoints")
+RUN_LOCK_FILE = os.path.join(CHECKPOINT_DIR, ".run.lock")
 
 
 def _ensure_checkpoint_dir() -> None:
@@ -48,6 +49,43 @@ def _run_signature(args, run_index: int) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
+def _acquire_run_lock() -> bool:
+    _ensure_checkpoint_dir()
+    try:
+        fd = os.open(RUN_LOCK_FILE, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        return False
+
+    try:
+        os.write(fd, str(os.getpid()).encode("utf-8"))
+    finally:
+        os.close(fd)
+    return True
+
+
+def _release_run_lock() -> None:
+    try:
+        if os.path.exists(RUN_LOCK_FILE):
+            os.remove(RUN_LOCK_FILE)
+    except Exception as exc:
+        print(f"⚠️ Could not clear run lock: {exc}")
+
+
+def _is_valid_scene_list(value: Any) -> bool:
+    if not isinstance(value, list) or not value:
+        return False
+    for scene in value:
+        if not isinstance(scene, dict):
+            return False
+        if not str(scene.get("text", "")).strip():
+            return False
+    return True
+
+
+def _is_valid_asset_map(value: Any, scene_count: int) -> bool:
+    return isinstance(value, list) and len(value) == scene_count
+
+
 def _load_state(signature: str) -> Dict[str, Any]:
     path = _state_path(signature)
     if not os.path.exists(path):
@@ -55,7 +93,11 @@ def _load_state(signature: str) -> Dict[str, Any]:
     try:
         with open(path, "r", encoding="utf-8") as handle:
             data = json.load(handle)
-        return data if isinstance(data, dict) else {}
+        if not isinstance(data, dict):
+            return {}
+        if data.get("signature") and data.get("signature") != signature:
+            return {}
+        return data
     except Exception:
         return {}
 
@@ -188,7 +230,7 @@ async def generate_one(args, run_index: int = 0):
             return None
 
     script = state.get("script")
-    if not isinstance(script, list) or not script:
+    if not _is_valid_scene_list(script):
         try:
             script = brain.generate_script(topic, lang=lang)
             if not script:
@@ -224,7 +266,7 @@ async def generate_one(args, run_index: int = 0):
             return None
 
     assets_map = state.get("assets_map")
-    if not isinstance(assets_map, list) or len(assets_map) != len(script):
+    if not _is_valid_asset_map(assets_map, len(script)):
         try:
             asset_manager = AssetManager()
             assets_map = asset_manager.get_videos(script)
@@ -245,7 +287,7 @@ async def generate_one(args, run_index: int = 0):
 
     composer = Composer()
     final_scene_paths = state.get("final_scene_paths")
-    if not isinstance(final_scene_paths, list) or len(final_scene_paths) != len(script):
+    if not _is_valid_asset_map(final_scene_paths, len(script)):
         try:
             final_scene_paths = composer.render_all_scenes(script, assets_map)
             state["final_scene_paths"] = final_scene_paths
@@ -320,35 +362,42 @@ async def main_async(args):
         print("✅ Preflight passed — ready to run.")
         return 0
 
-    problems = preflight(args)
-    if problems:
-        for problem in problems:
-            print(f"❌ {problem}")
+    if not _acquire_run_lock():
+        print("❌ Another run is already in progress. Remove the stale lock in assets/temp/checkpoints/.run.lock if needed.")
         return 1
 
-    produced = []
-    for run_index in range(args.runs):
-        if args.runs > 1:
-            print(f"\n===== RUN {run_index + 1}/{args.runs} =====")
-        print("🚀 STARTING AUTOMATION...")
+    try:
+        problems = preflight(args)
+        if problems:
+            for problem in problems:
+                print(f"❌ {problem}")
+            return 1
 
-        try:
-            final_path = await generate_one(args, run_index=run_index)
-        except Exception as e:
-            print(f"❌ Unexpected failure: {e}")
-            final_path = None
+        produced = []
+        for run_index in range(args.runs):
+            if args.runs > 1:
+                print(f"\n===== RUN {run_index + 1}/{args.runs} =====")
+            print("🚀 STARTING AUTOMATION...")
 
-        if final_path:
-            produced.append(final_path)
-        elif args.fail_fast:
-            print("🛑 Stopping: --fail-fast is set.")
-            break
+            try:
+                final_path = await generate_one(args, run_index=run_index)
+            except Exception as e:
+                print(f"❌ Unexpected failure: {e}")
+                final_path = None
 
-    print(f"\n📦 Produced {len(produced)}/{args.runs} video(s).")
-    for path in produced:
-        print(f"   • {path}")
+            if final_path:
+                produced.append(final_path)
+            elif args.fail_fast:
+                print("🛑 Stopping: --fail-fast is set.")
+                break
 
-    return 0 if len(produced) == args.runs else 1
+        print(f"\n📦 Produced {len(produced)}/{args.runs} video(s).")
+        for path in produced:
+            print(f"   • {path}")
+
+        return 0 if len(produced) == args.runs else 1
+    finally:
+        _release_run_lock()
 
 
 def parse_args(argv=None):
