@@ -11,6 +11,7 @@ from google import genai
 
 from modules.content_optimizer import score_script as score_content_script
 from modules.content_quality import ContentQualityScorer
+from modules.learning_memory import rank_topics, record_topic_event
 
 load_dotenv()
 
@@ -277,19 +278,42 @@ Current draft:
         recent_topics = _load_topic_memory()
         recent_block = "\n".join(f"- {topic}" for topic in recent_topics[-RECENT_TOPIC_LIMIT:]) or "- none"
         prompt = (
-            "Give me 1 specific, viral, and engaging topic for a Short Documentary. "
-            "It should be a 'Engaging Did you know' fact or a 'Fun/intriguing Engaging News'. "
-            "Avoid repeating these recent topics if possible:\n"
+            "Give me 3 specific, viral, and engaging topic candidates for a Short Documentary. "
+            "They should be engaging did-you-know facts or fun, intriguing news ideas. "
+            "Return ONLY strict JSON as a list of strings. Avoid repeating these recent topics if possible:\n"
             f"{recent_block}\n"
-            "Return ONLY the topic name."
+            "Return only JSON, no markdown."
         )
         try:
             response = _generate(prompt)
-            topic = (response.text or "").strip()
-            if topic:
-                if _normalize_topic(topic) in {_normalize_topic(t) for t in recent_topics}:
-                    print("   ⚠️ Gemini repeated a recent topic. Falling back to a fresh topic.")
-                else:
+            raw_text = (response.text or "").strip().replace("```json", "").replace("```", "").strip()
+            candidates: List[str] = []
+            parsed = None
+
+            if raw_text:
+                try:
+                    parsed = json.loads(raw_text)
+                except Exception:
+                    parsed = None
+
+            if isinstance(parsed, list):
+                candidates = [str(item).strip() for item in parsed if str(item).strip()]
+            elif raw_text:
+                candidates = [line.strip("-• \t") for line in raw_text.splitlines() if line.strip()]
+                if not candidates:
+                    candidates = [raw_text]
+
+            ranked = rank_topics(candidates, recent_topics)
+            if ranked:
+                topic = ranked[0]["topic"]
+                if topic:
+                    print(f"🎯 Selected Topic: {topic}")
+                    _remember_topic(topic)
+                    return topic
+
+            if candidates:
+                topic = candidates[0]
+                if _normalize_topic(topic) not in {_normalize_topic(t) for t in recent_topics}:
                     print(f"🎯 Selected Topic: {topic}")
                     _remember_topic(topic)
                     return topic
@@ -452,6 +476,12 @@ To keep retention high, we need TWO different stock videos for every single scen
                     print(
                         f"✅ Script passed quality gate ({self._quality_summary(quality)}; {self._optimizer_summary(content_score)})."
                     )
+                    record_topic_event(
+                        topic,
+                        stage="script",
+                        script_quality=quality,
+                        content_score=content_score,
+                    )
                     return script_data
 
                 print(
@@ -468,6 +498,12 @@ To keep retention high, we need TWO different stock videos for every single scen
                 cache_path,
                 {"script": best_script, "quality": best_quality, "content_score": best_content.__dict__},
             )
+            record_topic_event(
+                topic,
+                stage="script",
+                script_quality=best_quality,
+                content_score=best_content,
+            )
             return best_script
 
         print("   ⚠️ Falling back to evergreen script template.")
@@ -477,6 +513,12 @@ To keep retention high, we need TWO different stock videos for every single scen
         _save_json_file(
             cache_path,
             {"script": fallback_script, "quality": fallback_quality, "content_score": fallback_content.__dict__},
+        )
+        record_topic_event(
+            topic,
+            stage="script",
+            script_quality=fallback_quality,
+            content_score=fallback_content,
         )
         return fallback_script
 
@@ -558,6 +600,11 @@ Return ONLY strict JSON:
             if quality.get("status") == "passed":
                 _save_json_file(cache_path, {"title": result["title"], "description": result["description"], "tags": result["tags"], "quality": quality})
                 print(f"✅ Metadata passed quality gate ({self._metadata_summary(quality)}).")
+                record_topic_event(
+                    topic,
+                    stage="metadata",
+                    metadata_quality=quality,
+                )
                 return result
 
             print(
@@ -576,6 +623,11 @@ Return ONLY strict JSON:
                     "quality": best_quality,
                 },
             )
+            record_topic_event(
+                topic,
+                stage="metadata",
+                metadata_quality=best_quality,
+            )
             return best_metadata
 
         print("   ⚠️ Metadata generation failed repeatedly. Using fallback metadata.")
@@ -588,6 +640,11 @@ Return ONLY strict JSON:
                 "tags": fallback["tags"],
                 "quality": fallback_quality,
             },
+        )
+        record_topic_event(
+            topic,
+            stage="metadata",
+            metadata_quality=fallback_quality,
         )
         return fallback
 
