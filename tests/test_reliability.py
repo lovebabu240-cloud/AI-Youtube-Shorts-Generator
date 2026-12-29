@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from modules import automation_budget
-from modules.brain import _metadata_cache_key
+from modules.brain import ContentBrain, _metadata_cache_key
 import upload_scheduled
 import daily_pipeline
 import main as main_module
@@ -80,6 +80,28 @@ class ReliabilityRegressionTests(unittest.TestCase):
         first = _metadata_cache_key("Test Topic", "Line one   line two")
         second = _metadata_cache_key("test topic", "LINE ONE\nline two")
         self.assertEqual(first, second)
+
+    def test_script_prompt_json_braces_do_not_break_f_string_formatting(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            sample_script = [{
+                "id": 1,
+                "text": "This is a test scene.",
+                "visual_1": "test visual one",
+                "visual_2": "test visual two",
+                "mood": "intriguing",
+            }]
+            response = type("Response", (), {"text": json.dumps(sample_script)})()
+
+            with patch("modules.brain.SCRIPT_CACHE_DIR", temp_dir), patch(
+                "modules.brain._generate", return_value=response
+            ) as generate:
+                result = ContentBrain().generate_script("Test topic", lang="en")
+
+        self.assertEqual(len(result), 1)
+        prompt = generate.call_args.args[0]
+        self.assertIn("Topic: Test topic", prompt)
+        self.assertIn("Strictly in ENGLISH", prompt)
+        self.assertIn('"id": 1', prompt)
 
     def test_corrupt_upload_history_blocks_publishing(self):
         with tempfile.TemporaryDirectory() as temp_dir:
