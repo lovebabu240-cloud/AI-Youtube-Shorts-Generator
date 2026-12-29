@@ -298,6 +298,28 @@ async def run_daily_pipeline(count: int = 2, generate_only: bool = False, upload
     return res
 
 
+def _handle_fatal_error(error: Exception, check_type: str) -> int:
+    message = f"Fatal pipeline error ({check_type}): {error}"
+    try:
+        log(f"❌ {message}")
+    except Exception:
+        print(f"❌ {message}")
+
+    try:
+        # Use an in-memory default only for the diagnostic report; never save it
+        # over a potentially corrupted automation_state.json.
+        _write_health_report(
+            "fatal_error",
+            AutomationState(),
+            check_type=check_type,
+            error=str(error),
+        )
+    except Exception as report_error:
+        print(f"❌ Could not write fatal health report: {report_error}")
+
+    return 1
+
+
 def main():
     parser = argparse.ArgumentParser(description="Pipeline Diário Autônomo (Geração + Upload)")
     parser.add_argument("--count", type=int, default=2, help="Quantidade de vídeos a gerar e publicar por execução (padrão: 2)")
@@ -314,14 +336,20 @@ def main():
         return 0
 
     if args.self_check:
-        return asyncio.run(run_self_check())
+        try:
+            return asyncio.run(run_self_check())
+        except Exception as exc:
+            return _handle_fatal_error(exc, "self_check")
 
-    return asyncio.run(run_daily_pipeline(
-        count=args.count,
-        generate_only=args.generate_only,
-        upload_only=args.upload_only,
-        lang=args.lang,
-    ))
+    try:
+        return asyncio.run(run_daily_pipeline(
+            count=args.count,
+            generate_only=args.generate_only,
+            upload_only=args.upload_only,
+            lang=args.lang,
+        ))
+    except Exception as exc:
+        return _handle_fatal_error(exc, "pipeline")
 
 
 if __name__ == "__main__":
