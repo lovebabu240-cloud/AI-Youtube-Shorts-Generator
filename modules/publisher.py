@@ -3,9 +3,11 @@ import json
 import os
 import subprocess
 import time
+import httplib2
 from datetime import datetime, timezone
 
 from google.auth.transport.requests import Request
+from google_auth_httplib2 import AuthorizedHttp
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
@@ -16,6 +18,25 @@ from googleapiclient.http import MediaFileUpload
 SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
 
 TOKEN_URI = "https://oauth2.googleapis.com/token"
+
+
+def _youtube_request_timeout() -> float:
+    try:
+        value = float(os.getenv("YOUTUBE_REQUEST_TIMEOUT_SECONDS", "60"))
+        return value if value > 0 else 60.0
+    except (TypeError, ValueError):
+        return 60.0
+
+
+def _build_youtube_client(credentials):
+    timeout = _youtube_request_timeout()
+    authorized_http = AuthorizedHttp(
+        credentials,
+        http=httplib2.Http(timeout=timeout),
+    )
+    return build("youtube", "v3", http=authorized_http, cache_discovery=False)
+
+
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UPLOAD_LEDGER_PATH = os.path.join(PROJECT_DIR, "assets", "upload_ledger.json")
 UPLOAD_LOCK_PATH = f"{UPLOAD_LEDGER_PATH}.lock"
@@ -236,8 +257,8 @@ class YouTubeUploader:
             token_uri=TOKEN_URI,
             scopes=SCOPES,
         )
-        credentials.refresh(Request())
-        return build("youtube", "v3", credentials=credentials, cache_discovery=False)
+        credentials.refresh(Request(timeout=_youtube_request_timeout()))
+        return _build_youtube_client(credentials)
 
     def upload(self, video_path, title, description, tags=None, privacy_status="private",
                category_id="27"):
