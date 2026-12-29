@@ -68,7 +68,13 @@ jobs:
 
           for script in /tmp/github-action-scripts/*.js; do
             [ -f "$script" ] || continue
-            node --check "$script"
+            wrapped="${script%.js}.wrapped.js"
+            {
+              printf 'async function __check() {\n'
+              cat "$script"
+              printf '\n}\n'
+            } > "$wrapped"
+            node --check "$wrapped"
           done
 
       - name: Compile Python sources
