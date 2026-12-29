@@ -7,6 +7,7 @@ from unittest.mock import patch
 from modules import automation_budget
 from modules.brain import _metadata_cache_key
 import upload_scheduled
+import daily_pipeline
 
 
 class ReliabilityRegressionTests(unittest.TestCase):
@@ -105,6 +106,21 @@ class ReliabilityRegressionTests(unittest.TestCase):
                 upload_scheduled, "HISTORY_FILE", str(history_path)
             ):
                 self.assertEqual(upload_scheduled.get_pending_videos(), ["normal.mp4"])
+
+
+    def test_daily_pipeline_counts_blocked_quality_reports(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            video_dir = Path(temp_dir)
+            video = "blocked.mp4"
+            Path(str(video_dir / video) + ".quality.json").write_text(
+                json.dumps({"status": "blocked_no_real_visuals"}),
+                encoding="utf-8",
+            )
+
+            with patch.object(daily_pipeline, "VIDEO_DIR", str(video_dir)), patch.object(
+                daily_pipeline, "_list_final_videos", return_value={video}
+            ):
+                self.assertEqual(daily_pipeline._list_blocked_videos(), {video})
 
 
 if __name__ == "__main__":
