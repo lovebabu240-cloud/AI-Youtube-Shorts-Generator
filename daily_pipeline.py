@@ -80,6 +80,24 @@ def _list_final_videos() -> Set[str]:
     return {name for name in os.listdir(FINAL_DIR) if name.lower().endswith(".mp4")}
 
 
+def _list_blocked_videos() -> Set[str]:
+    blocked = set()
+    for video in _list_final_videos():
+        quality_path = os.path.join(VIDEO_DIR, f"{video}.quality.json")
+        if not os.path.exists(quality_path):
+            continue
+        try:
+            with open(quality_path, "r", encoding="utf-8") as handle:
+                quality = json.load(handle)
+        except Exception:
+            # An unreadable quality report must not make a video publishable.
+            blocked.add(video)
+            continue
+        if isinstance(quality, dict) and quality.get("status") == "blocked_no_real_visuals":
+            blocked.add(video)
+    return blocked
+
+
 def _pending_video_count() -> int:
     final_videos = _list_final_videos()
     uploaded = _load_uploaded_names()
@@ -124,6 +142,7 @@ def _write_health_report(status: str, state: AutomationState, **extra: Any) -> N
         "status": status,
         "state": state.summarize(),
         "pending_videos": _pending_video_count(),
+        "quality_blocked_videos": len(_list_blocked_videos()),
         "final_videos": len(_list_final_videos()),
         "history_entries": _load_json_list_len(HISTORY_FILE),
         "ffmpeg": shutil.which("ffmpeg") is not None,
@@ -158,12 +177,14 @@ async def run_self_check() -> int:
     pending = _pending_video_count()
     final_videos = len(_list_final_videos())
     history_entries = _load_json_list_len(HISTORY_FILE)
-    status = "healthy" if not problems else "degraded"
+    blocked_videos = _list_blocked_videos()
+    status = "healthy" if not problems and not blocked_videos else "degraded"
     _write_health_report(
         status,
         state,
         check_type="self_check",
         problems=problems,
+        quality_blocked_videos=len(blocked_videos),
         main_check_code=main_check_code,
         pending_videos=pending,
         final_videos=final_videos,
@@ -186,6 +207,7 @@ async def run_daily_pipeline(count: int = 2, generate_only: bool = False, upload
     log("═" * 60)
 
     pending_before = _pending_video_count()
+    blocked_before = _list_blocked_videos()
     publish_slots = state.remaining_publish_slots
     if pending_before and publish_slots > 0:
         log(f"\n📤 [ETAPA 0] Existem {pending_before} vídeo(s) pendente(s). Subindo antes de gerar novos.")
@@ -267,12 +289,18 @@ async def run_daily_pipeline(count: int = 2, generate_only: bool = False, upload
                 return 1
 
     if generate_only:
+        newly_blocked = _list_blocked_videos() - blocked_before
+        status = "generate_only_degraded" if newly_blocked else "generate_only_complete"
         _write_health_report(
-            "generate_only_complete",
+            status,
             state,
             check_type="generate_only",
             pending_before=pending_before,
+            newly_quality_blocked=sorted(newly_blocked),
         )
+        if newly_blocked:
+            log(f"⚠️ Vídeos retidos pelo quality gate: {', '.join(sorted(newly_blocked))}")
+            return 1
         log("✨ Etapa de geração concluída (--generate-only ativo).")
         return 0
 
@@ -298,19 +326,25 @@ async def run_daily_pipeline(count: int = 2, generate_only: bool = False, upload
     published = _record_published(state, before_history)
     log(f"✅ [ETAPA 2/3 & 3/3] Publicados agora: {published}")
 
+    newly_blocked = _list_blocked_videos() - blocked_before
+    final_status = "completed" if res == 0 and not newly_blocked else "partial_failure"
     _write_health_report(
-        "completed" if res == 0 else "partial_failure",
+        final_status,
         state,
         check_type="pipeline",
         pending_before=pending_before,
         published_now=published,
+        newly_quality_blocked=sorted(newly_blocked),
         exit_code=res,
     )
+
+    if newly_blocked:
+        log(f"⚠️ Quality gate reteve vídeos sem visuais reais: {', '.join(sorted(newly_blocked))}")
 
     log("\n" + "═" * 60)
     log("🎉 PIPELINE DIÁRIO CONCLUÍDO!")
     log("═" * 60 + "\n")
-    return res
+    return 1 if newly_blocked and res == 0 else res
 
 
 def _handle_fatal_error(error: Exception, check_type: str) -> int:
