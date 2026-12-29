@@ -104,7 +104,7 @@ Required:
 
 Optional:
 
-- `GEMINI_MODEL` to override the default `gemini-3.5-flash` model
+- `GEMINI_MODEL` to override the default `gemini-3.8-flash` model
 
 ---
 
