@@ -58,13 +58,13 @@ def _coerce_counter(raw: Dict[str, Any], field: str) -> int:
     return parsed
 
 
-def _validate_cycle_key(cycle_key: str) -> None:
+def _validate_cycle_key(cycle_key: str, cycle_mode: str) -> None:
     if not cycle_key:
         return
     try:
-        if DEFAULT_CYCLE_MODE == "monthly":
+        if cycle_mode == "monthly":
             datetime.strptime(cycle_key, "%Y-%m")
-        elif DEFAULT_CYCLE_MODE == "weekly":
+        elif cycle_mode == "weekly":
             year_text, week_text = cycle_key.split("-W", 1)
             datetime.fromisocalendar(int(year_text), int(week_text), 1)
         else:
@@ -96,13 +96,11 @@ class AutomationState:
                 if not isinstance(raw, dict):
                     raise ValueError("state root must be a JSON object")
 
-                if not isinstance(raw, dict):
-                    raise ValueError("state root must be a JSON object")
-
                 cycle_key = str(raw.get("cycle_key") or "")
+                stored_cycle_mode = str(raw.get("cycle_mode") or DEFAULT_CYCLE_MODE)
                 generated_counter = _coerce_counter(raw, "generated_attempts_today")
                 published_counter = _coerce_counter(raw, "published_today")
-                _validate_cycle_key(cycle_key)
+                _validate_cycle_key(cycle_key, stored_cycle_mode)
                 if cycle_key and (
                     "generated_attempts_today" not in raw or "published_today" not in raw
                 ):
@@ -112,7 +110,7 @@ class AutomationState:
 
                 state = cls(
                     timezone=str(raw.get("timezone") or DEFAULT_TIMEZONE),
-                    cycle_mode=str(raw.get("cycle_mode") or DEFAULT_CYCLE_MODE),
+                    cycle_mode=stored_cycle_mode,
                     cycle_key=cycle_key,
                     target_videos=_coerce_int(raw.get("target_videos"), DEFAULT_TARGET_VIDEOS),
                     max_videos=_coerce_int(raw.get("max_videos"), DEFAULT_MAX_VIDEOS),
