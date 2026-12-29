@@ -83,7 +83,22 @@ def _list_final_videos() -> Set[str]:
 def _pending_video_count() -> int:
     final_videos = _list_final_videos()
     uploaded = _load_uploaded_names()
-    return len(final_videos - uploaded)
+    pending = final_videos - uploaded
+    publishable = 0
+
+    for video in pending:
+        quality_path = os.path.join(VIDEO_DIR, f"{video}.quality.json")
+        if os.path.exists(quality_path):
+            try:
+                with open(quality_path, "r", encoding="utf-8") as handle:
+                    quality = json.load(handle)
+            except Exception:
+                continue
+            if isinstance(quality, dict) and quality.get("status") == "blocked_no_real_visuals":
+                continue
+        publishable += 1
+
+    return publishable
 
 
 def _record_generated(state: AutomationState, before_videos: Set[str]) -> int:
