@@ -75,11 +75,13 @@ jobs:
               });
               const artifact = result.data.artifacts.find(
                 item => item.name === `pending-short-${run.id}` && !item.expired
+              ) || result.data.artifacts.find(
+                item => item.name === `short-${run.id}` && !item.expired
               );
               if (artifact) {
                 core.setOutput("run_id", String(run.id));
                 core.setOutput("artifact_name", artifact.name);
-                core.info(`Found pending video artifact ${artifact.name}`);
+                core.info(`Found recoverable video artifact ${artifact.name}`);
                 return;
               }
             }
