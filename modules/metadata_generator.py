@@ -10,7 +10,8 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-DEFAULT_MODEL = "gemini-3.5-flash"
+DEFAULT_MODEL = "gemini-3.8-flash"
+LEGACY_MODEL_ALIASES = {"gemini-3.5-flash": "gemini-3.8-flash"}
 
 
 def _get_client():
@@ -25,7 +26,11 @@ def _get_client():
 
 def _get_model():
     """Retorna o modelo do Gemini a ser utilizado."""
-    return os.getenv("GEMINI_MODEL") or DEFAULT_MODEL
+    configured = (os.getenv("GEMINI_MODEL") or DEFAULT_MODEL).strip()
+    model = LEGACY_MODEL_ALIASES.get(configured, configured)
+    if model != configured:
+        print(f"⚠️ GEMINI_MODEL '{configured}' is no longer in the current model catalogue; using '{model}'.")
+    return model
 
 
 def generate_metadata(video_filename, target_lang="auto"):
