@@ -1,9 +1,12 @@
 import argparse
 import asyncio
+import hashlib
+import json
 import os
 import shutil
 import sys
 from datetime import datetime
+from typing import Any, Dict
 
 from dotenv import load_dotenv
 
@@ -14,6 +17,66 @@ from modules.composer import Composer
 
 load_dotenv()
 
+CHECKPOINT_DIR = os.path.join(os.getcwd(), "assets", "temp", "checkpoints")
+
+
+def _ensure_checkpoint_dir() -> None:
+    os.makedirs(CHECKPOINT_DIR, exist_ok=True)
+
+
+def _state_path(signature: str) -> str:
+    _ensure_checkpoint_dir()
+    return os.path.join(CHECKPOINT_DIR, f"{signature}.json")
+
+
+def _run_signature(args, run_index: int) -> str:
+    topic_part = (args.topic or "AUTO").strip()
+    raw = "|".join(
+        [
+            topic_part,
+            getattr(args, "lang", "pt-BR"),
+            getattr(args, "voice", "en-US-AvaNeural"),
+            getattr(args, "privacy", "private"),
+            str(bool(getattr(args, "upload", False))),
+            str(bool(getattr(args, "keep_cache", False))),
+            str(bool(getattr(args, "fail_fast", False))),
+            str(getattr(args, "runs", 1)),
+            str(run_index),
+            (args.output or "AUTO").strip(),
+        ]
+    )
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _load_state(signature: str) -> Dict[str, Any]:
+    path = _state_path(signature)
+    if not os.path.exists(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_state(signature: str, state: Dict[str, Any]) -> None:
+    path = _state_path(signature)
+    temp_path = f"{path}.tmp"
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(temp_path, "w", encoding="utf-8") as handle:
+        json.dump(state, handle, ensure_ascii=False, indent=2)
+    os.replace(temp_path, path)
+
+
+def _clear_state(signature: str) -> None:
+    path = _state_path(signature)
+    try:
+        if os.path.exists(path):
+            os.remove(path)
+    except Exception as exc:
+        print(f"⚠️ Could not clear checkpoint state: {exc}")
+
 
 def clean_cache():
     """
@@ -22,34 +85,29 @@ def clean_cache():
     """
     print("🧹 Cleaning up temporary files...")
 
-    # 1. Define the specific target folders
     folders_to_clean = [
         os.path.join(os.getcwd(), "assets", "audio_clips"),
         os.path.join(os.getcwd(), "assets", "video_clips"),
-        os.path.join(os.getcwd(), "assets", "temp")
+        os.path.join(os.getcwd(), "assets", "temp"),
     ]
 
     for folder in folders_to_clean:
-        # SAFETY CHECK 1: Ensure folder actually exists
         if not os.path.exists(folder):
             continue
 
-        # SAFETY CHECK 2: Double check we are inside our project "assets" folder
-        # This prevents the script from ever touching C:\ or System32
         if "assets" not in folder:
             print(f"   🚨 SECURITY ALERT: Skipping {folder} because it looks unsafe!")
             continue
 
-        # Loop through files inside the folder
         for filename in os.listdir(folder):
             file_path = os.path.join(folder, filename)
 
             try:
                 if os.path.isfile(file_path) or os.path.islink(file_path):
-                    os.unlink(file_path)  # Delete the file
-                    print(f"      Deleted: {filename}")  # Print so you can see it working
+                    os.unlink(file_path)
+                    print(f"      Deleted: {filename}")
                 elif os.path.isdir(file_path):
-                    shutil.rmtree(file_path)  # Delete subfolders if any
+                    shutil.rmtree(file_path)
             except Exception as e:
                 print(f"   ❌ Failed to delete {file_path}. Reason: {e}")
 
@@ -67,8 +125,10 @@ def preflight(args=None):
         try:
             import modules.publisher  # noqa: F401
         except ImportError as e:
-            problems.append(f"--upload needs the Google client libraries ({e}). "
-                            "Run: pip install -r requirements.txt")
+            problems.append(
+                f"--upload needs the Google client libraries ({e}). "
+                "Run: pip install -r requirements.txt"
+            )
         for key in ("YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET", "YOUTUBE_REFRESH_TOKEN"):
             if not os.getenv(key):
                 problems.append(f"{key} is not set — run authorize_youtube.py once to mint it.")
@@ -78,7 +138,6 @@ def preflight(args=None):
     if not shutil.which("ffprobe"):
         problems.append("ffprobe not found on PATH — it ships with ffmpeg.")
 
-    # These are now soft dependencies because the pipeline has safe fallbacks.
     if not os.getenv("GEMINI_API_KEY"):
         print("⚠️ GEMINI_API_KEY is missing — fallback scripts will be used.")
     if not os.getenv("PEXELS_API_KEY"):
@@ -86,7 +145,6 @@ def preflight(args=None):
 
     avatar = os.path.join(os.getcwd(), "assets", "avatar", "avatars.mp4")
     if not os.path.exists(avatar):
-        # Not fatal: the composer simply skips avatar injection.
         print(f"⚠️ Avatar clip missing at {avatar} — continuing without avatar injection.")
 
     return problems
@@ -96,102 +154,158 @@ def build_output_name(prefix="short"):
     return f"{prefix}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.mp4"
 
 
-async def generate_one(args):
+def _state_summary_from_script(script_data):
+    if not isinstance(script_data, list):
+        return 0
+    return len(script_data)
+
+
+async def generate_one(args, run_index: int = 0):
     """
     Runs the full pipeline once. Returns the final video path, or None on failure.
+    Uses a checkpoint file so reruns can reuse topic, script, assets, and final render.
     """
-    lang = getattr(args, 'lang', 'pt-BR')
-    default_voice = 'pt-BR-FranciscaNeural' if lang == 'pt-BR' else 'en-US-AvaNeural'
-    voice = args.voice if args.voice != 'en-US-AvaNeural' else default_voice
+    signature = _run_signature(args, run_index)
+    state = _load_state(signature)
 
-    # 1. BRAIN: Get Script
+    lang = getattr(args, "lang", "pt-BR")
+    default_voice = "pt-BR-FranciscaNeural" if lang == "pt-BR" else "en-US-AvaNeural"
+    voice = args.voice if args.voice != "en-US-AvaNeural" else default_voice
+
     brain = ContentBrain()
-    try:
-        topic = args.topic or brain.get_trending_topic()
-        if args.topic:
-            print(f"🎯 Using provided topic: {topic}")
-        script = brain.generate_script(topic, lang=lang)
-    except Exception as e:
-        print(f"❌ Brain Error: {e}")
-        return None
+    topic = (state.get("topic") or "").strip() if isinstance(state.get("topic"), str) else None
+    if not topic:
+        try:
+            topic = args.topic or brain.get_trending_topic()
+            if args.topic:
+                print(f"🎯 Using provided topic: {topic}")
+            state["topic"] = topic
+            state["signature"] = signature
+            state["status"] = "topic_selected"
+            _save_state(signature, state)
+        except Exception as e:
+            print(f"❌ Brain Error: {e}")
+            return None
 
-    if not script:
-        print("❌ Script generation failed.")
-        return None
+    script = state.get("script")
+    if not isinstance(script, list) or not script:
+        try:
+            script = brain.generate_script(topic, lang=lang)
+            if not script:
+                print("❌ Script generation failed.")
+                return None
+            state["script"] = script
+            state["scene_count"] = _state_summary_from_script(script)
+            state["status"] = "script_generated"
+            _save_state(signature, state)
+        except Exception as e:
+            print(f"❌ Brain Error: {e}")
+            return None
 
-    # 2. AUDIO: Generate Voice
     audio_engine = AudioEngine(voice=voice)
-    try:
-        script = await audio_engine.process_script(script)
-    except Exception as e:
-        print(f"❌ Audio Error: {e}")
-        return None
+    needs_audio = any(
+        not isinstance(scene, dict)
+        or not scene.get("audio_path")
+        or not scene.get("duration")
+        for scene in script
+    )
+    if needs_audio:
+        try:
+            script = await audio_engine.process_script(script)
+            if not script:
+                print("❌ No scene produced audio.")
+                return None
+            state["script"] = script
+            state["scene_count"] = _state_summary_from_script(script)
+            state["status"] = "audio_generated"
+            _save_state(signature, state)
+        except Exception as e:
+            print(f"❌ Audio Error: {e}")
+            return None
 
-    if not script:
-        print("❌ No scene produced audio.")
-        return None
+    assets_map = state.get("assets_map")
+    if not isinstance(assets_map, list) or len(assets_map) != len(script):
+        try:
+            asset_manager = AssetManager()
+            assets_map = asset_manager.get_videos(script)
+        except Exception as e:
+            print(f"❌ Asset Error: {e}")
+            print("⚠️ Falling back to placeholder visuals.")
+            assets_map = [None] * len(script)
 
-    # 3. ASSETS: Get Stock Video
-    assets_map = None
-    try:
-        asset_manager = AssetManager()
-        assets_map = asset_manager.get_videos(script)
-    except Exception as e:
-        print(f"❌ Asset Error: {e}")
-        print("⚠️ Falling back to placeholder visuals.")
-        assets_map = [None] * len(script)
+        if not assets_map:
+            print("⚠️ No asset map returned. Using placeholder visuals.")
+            assets_map = [None] * len(script)
+        elif not any(assets_map):
+            print("⚠️ No usable stock clips found. Placeholder visuals will be used.")
 
-    if not assets_map:
-        print("⚠️ No asset map returned. Using placeholder visuals.")
-        assets_map = [None] * len(script)
-    elif not any(assets_map):
-        print("⚠️ No usable stock clips found. Placeholder visuals will be used.")
+        state["assets_map"] = assets_map
+        state["status"] = "assets_ready"
+        _save_state(signature, state)
 
-    # 4. COMPOSER: Merge Video + Audio
-    try:
-        composer = Composer()
-        final_scene_paths = composer.render_all_scenes(script, assets_map)
-    except Exception as e:
-        print(f"❌ Composer Error: {e}")
-        return None
+    composer = Composer()
+    final_scene_paths = state.get("final_scene_paths")
+    if not isinstance(final_scene_paths, list) or len(final_scene_paths) != len(script):
+        try:
+            final_scene_paths = composer.render_all_scenes(script, assets_map)
+            state["final_scene_paths"] = final_scene_paths
+            state["status"] = "scenes_rendered"
+            _save_state(signature, state)
+        except Exception as e:
+            print(f"❌ Composer Error: {e}")
+            return None
 
-    # 5. STITCH WITH TRANSITIONS
     if not final_scene_paths:
         print("❌ Failed to generate any scenes.")
         return None
 
-    output_name = args.output if (args.output and args.runs == 1) else build_output_name()
-    try:
-        final_path = composer.concatenate_with_transitions(final_scene_paths, output_name)
-    except Exception as e:
-        print(f"❌ Stitching Error: {e}")
-        return None
+    output_name = state.get("output_name")
+    if not output_name:
+        output_name = args.output if (args.output and args.runs == 1) else build_output_name()
+        state["output_name"] = output_name
+        _save_state(signature, state)
+
+    final_path = state.get("final_path")
+    if not final_path or not os.path.exists(final_path):
+        try:
+            final_path = composer.concatenate_with_transitions(final_scene_paths, output_name)
+            state["final_path"] = final_path
+            state["status"] = "rendered"
+            _save_state(signature, state)
+        except Exception as e:
+            print(f"❌ Stitching Error: {e}")
+            return None
 
     if not final_path:
         print("❌ Final video assembly failed.")
         return None
 
-    # 6. PUBLISH (optional)
-    if final_path and args.upload:
+    if args.upload:
         metadata = brain.generate_metadata(topic, script)
-        try:
-            # Imported here so the render-only path never needs the Google
-            # client libraries installed.
-            from modules.publisher import YouTubeUploader
+        already_uploaded = bool(state.get("uploaded")) and os.path.exists(final_path)
+        if not already_uploaded:
+            try:
+                from modules.publisher import YouTubeUploader
 
-            YouTubeUploader().upload(
-                final_path,
-                title=metadata['title'],
-                description=metadata['description'],
-                tags=metadata['tags'],
-                privacy_status=args.privacy,
-            )
-        except Exception as e:
-            # The video rendered fine; a failed upload should not discard it.
-            print(f"❌ Upload Error: {e}")
+                YouTubeUploader().upload(
+                    final_path,
+                    title=metadata["title"],
+                    description=metadata["description"],
+                    tags=metadata["tags"],
+                    privacy_status=args.privacy,
+                )
+                state["uploaded"] = True
+                state["status"] = "uploaded"
+                _save_state(signature, state)
+            except Exception as e:
+                print(f"❌ Upload Error: {e}")
 
     if final_path and not args.keep_cache:
         clean_cache()
+        _clear_state(signature)
+    elif final_path:
+        state["status"] = "complete"
+        _save_state(signature, state)
 
     return final_path
 
@@ -219,7 +333,7 @@ async def main_async(args):
         print("🚀 STARTING AUTOMATION...")
 
         try:
-            final_path = await generate_one(args)
+            final_path = await generate_one(args, run_index=run_index)
         except Exception as e:
             print(f"❌ Unexpected failure: {e}")
             final_path = None
@@ -234,7 +348,6 @@ async def main_async(args):
     for path in produced:
         print(f"   • {path}")
 
-    # Non-zero exit tells cron/CI the run needs attention.
     return 0 if len(produced) == args.runs else 1
 
 
@@ -251,8 +364,12 @@ def parse_args(argv=None):
     parser.add_argument("--fail-fast", action="store_true", help="Stop the batch on the first failed run.")
     parser.add_argument("--check", action="store_true", help="Run preflight checks and exit.")
     parser.add_argument("--upload", action="store_true", help="Upload each finished video to YouTube.")
-    parser.add_argument("--privacy", choices=("private", "unlisted", "public"), default="private",
-                        help="Privacy status for uploads (default: private).")
+    parser.add_argument(
+        "--privacy",
+        choices=("private", "unlisted", "public"),
+        default="private",
+        help="Privacy status for uploads (default: private).",
+    )
 
     args = parser.parse_args(argv)
     if args.runs < 1:
