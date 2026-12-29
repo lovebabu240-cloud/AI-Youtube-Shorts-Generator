@@ -68,8 +68,20 @@ def authenticate():
     client_id = os.getenv("YOUTUBE_CLIENT_ID")
     client_secret = os.getenv("YOUTUBE_CLIENT_SECRET")
     refresh_token = os.getenv("YOUTUBE_REFRESH_TOKEN")
+    configured = (client_id, client_secret, refresh_token)
 
-    if client_id and client_secret and refresh_token:
+    if any(configured) and not all(configured):
+        missing = [
+            name for name, value in (
+                ("YOUTUBE_CLIENT_ID", client_id),
+                ("YOUTUBE_CLIENT_SECRET", client_secret),
+                ("YOUTUBE_REFRESH_TOKEN", refresh_token),
+            ) if not value
+        ]
+        print(f"❌ Credenciais headless incompletas: {', '.join(missing)}")
+        return None
+
+    if all(configured):
         try:
             creds = Credentials(
                 token=None,
@@ -87,11 +99,8 @@ def authenticate():
             print(f"❌ Falha na autenticação por refresh token: {exc}")
             return None
 
-    """
-    Autentica o usuário usando OAuth2 (fluxo para aplicações desktop).
-    Salva o token em 'token.pickle' para reutilização.
-    Retorna o cliente da API do YouTube ou None em caso de falha.
-    """
+    # Local-only fallback: use the desktop OAuth flow when no headless
+    # environment credentials have been configured.
     creds = None
 
     # Tenta carregar token salvo anteriormente
