@@ -60,7 +60,7 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Preflight
+      - name: Self-check
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
@@ -69,7 +69,10 @@ jobs:
           AUTOMATION_TARGET_VIDEOS: ${{ vars.AUTOMATION_TARGET_VIDEOS || '1' }}
           AUTOMATION_MAX_VIDEOS: ${{ vars.AUTOMATION_MAX_VIDEOS || '3' }}
           AUTOMATION_MAX_GENERATION_ATTEMPTS: ${{ vars.AUTOMATION_MAX_GENERATION_ATTEMPTS || '3' }}
-        run: python main.py --check
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+        run: python daily_pipeline.py --self-check
 
       - name: Run automation
         env:
@@ -105,9 +108,9 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          CHANGES=$(git status --porcelain -- automation_state.json assets/final/upload_history.json assets/final/metadata_review.json || true)
+          CHANGES=$(git status --porcelain -- automation_state.json assets/final/upload_history.json assets/final/metadata_review.json assets/final/automation_health.json || true)
           if [ -n "$CHANGES" ]; then
-            git add automation_state.json assets/final/upload_history.json assets/final/metadata_review.json
+            git add automation_state.json assets/final/upload_history.json assets/final/metadata_review.json assets/final/automation_health.json
             git commit -m "chore: persist automation state [skip ci]" || true
             git push origin HEAD:${BRANCH_NAME} || true
           fi
@@ -117,6 +120,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: short-${{ github.run_id }}
-          path: assets/final/*.mp4
+          path: |
+            assets/final/*.mp4
+            assets/final/automation_health.json
           if-no-files-found: warn
           retention-days: 14
