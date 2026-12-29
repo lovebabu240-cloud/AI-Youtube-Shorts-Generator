@@ -84,7 +84,7 @@ def _list_final_videos() -> Set[str]:
 def _list_blocked_videos() -> Set[str]:
     blocked = set()
     for video in _list_final_videos():
-        quality_path = os.path.join(VIDEO_DIR, f"{video}.quality.json")
+        quality_path = os.path.join(FINAL_DIR, f"{video}.quality.json")
         if not os.path.exists(quality_path):
             continue
         try:
@@ -136,7 +136,7 @@ def _pending_video_count() -> int:
     publishable = 0
 
     for video in pending:
-        quality_path = os.path.join(VIDEO_DIR, f"{video}.quality.json")
+        quality_path = os.path.join(FINAL_DIR, f"{video}.quality.json")
         if os.path.exists(quality_path):
             try:
                 with open(quality_path, "r", encoding="utf-8") as handle:
