@@ -30,6 +30,7 @@ HISTORY_FILE = os.path.join(VIDEO_DIR, "upload_history.json")
 METADATA_FILE = os.path.join(VIDEO_DIR, "metadata_review.json")
 REPORT_FILE = os.path.join(VIDEO_DIR, "automation_run_report.json")
 UPLOAD_LOCK_FILE = os.path.join(VIDEO_DIR, ".upload.lock")
+UPLOAD_LOCK_STALE_SECONDS = 6 * 60 * 60
 SCHEDULE_LOG = os.path.join(PROJECT_DIR, "upload_schedule.log")
 DEFAULT_VIDEOS_PER_DAY = 2
 DELAY_BETWEEN_UPLOADS = 120  # 2 minutos entre cada vídeo
@@ -162,9 +163,22 @@ def _acquire_upload_lock() -> bool:
         try:
             with open(UPLOAD_LOCK_FILE, "r", encoding="utf-8") as handle:
                 owner_pid = int(handle.read().strip())
+            if owner_pid <= 0:
+                raise ValueError("invalid lock PID")
         except Exception:
-            log("❌ Upload lock exists but its owner cannot be verified; refusing a concurrent upload.")
-            return False
+            try:
+                lock_age = time.time() - os.path.getmtime(UPLOAD_LOCK_FILE)
+            except OSError:
+                return False
+            if lock_age < UPLOAD_LOCK_STALE_SECONDS:
+                log("❌ Upload lock is unreadable but recent; refusing a concurrent upload.")
+                return False
+            log("⚠️ Reclaiming an aged upload lock with missing/invalid owner metadata.")
+            try:
+                os.remove(UPLOAD_LOCK_FILE)
+            except OSError:
+                return False
+            return _acquire_upload_lock()
 
         try:
             os.kill(owner_pid, 0)
