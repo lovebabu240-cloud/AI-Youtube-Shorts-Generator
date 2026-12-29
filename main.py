@@ -46,10 +46,10 @@ def clean_cache():
 
             try:
                 if os.path.isfile(file_path) or os.path.islink(file_path):
-                    os.unlink(file_path) # Delete the file
-                    print(f"      Deleted: {filename}") # Print so you can see it working
+                    os.unlink(file_path)  # Delete the file
+                    print(f"      Deleted: {filename}")  # Print so you can see it working
                 elif os.path.isdir(file_path):
-                    shutil.rmtree(file_path) # Delete subfolders if any
+                    shutil.rmtree(file_path)  # Delete subfolders if any
             except Exception as e:
                 print(f"   ❌ Failed to delete {file_path}. Reason: {e}")
 
@@ -130,13 +130,24 @@ async def generate_one(args):
         return None
 
     # 3. ASSETS: Get Stock Video
-    asset_manager = AssetManager()
-    assets_map = asset_manager.get_videos(script)
+    try:
+        asset_manager = AssetManager()
+        assets_map = asset_manager.get_videos(script)
+    except Exception as e:
+        print(f"❌ Asset Error: {e}")
+        return None
+
+    if not assets_map or not any(assets_map):
+        print("❌ Failed to resolve any usable stock clips.")
+        return None
 
     # 4. COMPOSER: Merge Video + Audio
-    composer = Composer()
-
-    final_scene_paths = composer.render_all_scenes(script, assets_map)
+    try:
+        composer = Composer()
+        final_scene_paths = composer.render_all_scenes(script, assets_map)
+    except Exception as e:
+        print(f"❌ Composer Error: {e}")
+        return None
 
     # 5. STITCH WITH TRANSITIONS
     if not final_scene_paths:
@@ -144,7 +155,15 @@ async def generate_one(args):
         return None
 
     output_name = args.output if (args.output and args.runs == 1) else build_output_name()
-    final_path = composer.concatenate_with_transitions(final_scene_paths, output_name)
+    try:
+        final_path = composer.concatenate_with_transitions(final_scene_paths, output_name)
+    except Exception as e:
+        print(f"❌ Stitching Error: {e}")
+        return None
+
+    if not final_path:
+        print("❌ Final video assembly failed.")
+        return None
 
     # 6. PUBLISH (optional)
     if final_path and args.upload:
