@@ -319,13 +319,17 @@ def _release_upload_lock() -> None:
 
 def _upload_batch_locked(count=DEFAULT_VIDEOS_PER_DAY):
     state = AutomationState.load()
-    allowed = state.plan_publish_count(count)
+    # Resolve stale uncertainty markers before calculating the available quota.
+    pending = get_pending_videos()
+    uncertain_reserved = len(load_uncertain_uploads())
+    allowed = max(0, min(count, state.remaining_publish_slots - uncertain_reserved))
     if allowed <= 0:
-        log(f"⏸️ Sem slots restantes neste ciclo. {state.summarize()}")
+        log(
+            f"⏸️ Sem slots seguros restantes neste ciclo; "
+            f"{uncertain_reserved} upload(s) aguardam reconciliação. {state.summarize()}"
+        )
         state.save()
         return 0
-
-    pending = get_pending_videos()
 
     if not pending:
         log("✅ Todos os vídeos já foram enviados! Nada a fazer.")
@@ -361,8 +365,9 @@ def _upload_batch_locked(count=DEFAULT_VIDEOS_PER_DAY):
     failed: List[Dict[str, str]] = []
 
     for i, video in enumerate(batch, 1):
-        if state.remaining_publish_slots <= 0:
-            log("⏸️ Limite do ciclo atingido; parando uploads.")
+        reserved_now = len(load_uncertain_uploads())
+        if state.remaining_publish_slots - reserved_now <= 0:
+            log("⏸️ Limite seguro do ciclo atingido; parando uploads.")
             break
 
         video_path = os.path.join(VIDEO_DIR, video)
@@ -414,6 +419,9 @@ def _upload_batch_locked(count=DEFAULT_VIDEOS_PER_DAY):
                     error[len("UNCERTAIN::"):],
                 )
                 log(f"⚠️ Resultado incerto para {video}; suspenso de novas tentativas automáticas.")
+                # Do not use another publish slot while this result could already
+                # have reached YouTube.
+                break
             else:
                 _remove_upload_attempt(video)
                 log(f"❌ Falha final no upload: {video}")
