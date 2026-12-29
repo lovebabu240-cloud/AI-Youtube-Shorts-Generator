@@ -365,25 +365,33 @@ async def run_daily_pipeline(count: int = 2, generate_only: bool = False, upload
     if _available_publish_slots(state) <= 0 or state.remaining_generation_attempts <= 0:
         log("⏸️ Orçamento do ciclo atual esgotado ou insuficiente para nova geração.")
         state.save()
+        unresolved_uploads = _uncertain_upload_count()
+        budget_failed = upload_result != 0 or unresolved_uploads != 0
         _write_health_report(
-            "budget_exhausted",
+            "partial_failure" if budget_failed else "budget_exhausted",
             state,
             check_type="pipeline",
             pending_before=pending_before,
+            upload_exit_code=upload_result,
+            unresolved_uploads=unresolved_uploads,
         )
-        return 0
+        return 1 if budget_failed else 0
 
     generation_count = min(state.plan_generation_count(count), _available_publish_slots(state))
     if generation_count <= 0:
         log("⏸️ Nenhuma geração planejada para este ciclo.")
         state.save()
+        unresolved_uploads = _uncertain_upload_count()
+        nothing_failed = upload_result != 0 or unresolved_uploads != 0
         _write_health_report(
-            "nothing_planned",
+            "partial_failure" if nothing_failed else "nothing_planned",
             state,
             check_type="pipeline",
             pending_before=pending_before,
+            upload_exit_code=upload_result,
+            unresolved_uploads=unresolved_uploads,
         )
-        return 0
+        return 1 if nothing_failed else 0
 
     generation_exit_code = 0
     if not upload_only:
