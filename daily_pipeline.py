@@ -302,6 +302,9 @@ async def run_self_check() -> int:
 
 
 async def run_daily_pipeline(count: int = 2, generate_only: bool = False, upload_only: bool = False, lang: str = "pt-BR"):
+    if generate_only and upload_only:
+        raise ValueError("--generate-only and --upload-only cannot be used together.")
+
     state = AutomationState.load()
     log("\n" + "═" * 60)
     log(f"🚀 INICIANDO PIPELINE DIÁRIO AUTÔNOMO [{lang}] — AUTOSHORTS AI")
@@ -311,31 +314,55 @@ async def run_daily_pipeline(count: int = 2, generate_only: bool = False, upload
     pending_before = _pending_video_count()
     blocked_before = _list_blocked_videos()
     publish_slots = _available_publish_slots(state)
-    if pending_before and publish_slots > 0:
-        log(f"\n📤 [ETAPA 0] Existem {pending_before} vídeo(s) pendente(s). Subindo antes de gerar novos.")
-        before_history = _load_json_list_len(HISTORY_FILE)
-        try:
-            upload_result = upload_batch(count=publish_slots)
-        except Exception as exc:
+    upload_result = 0
+
+    # --generate-only must not upload old pending files as a side effect.
+    if not generate_only and pending_before:
+        if publish_slots > 0:
+            log(f"\n📤 [ETAPA 0] Existem {pending_before} vídeo(s) pendente(s). Subindo antes de gerar novos.")
+            before_history = _load_json_list_len(HISTORY_FILE)
+            try:
+                upload_result = upload_batch(count=publish_slots)
+            except Exception as exc:
+                upload_result = 1
+                log(f"❌ [ETAPA 0] Upload falhou antes de concluir: {exc}")
+            published = _record_published(state, before_history)
+            log(f"✅ [ETAPA 0] Publicados agora: {published}")
+            if isinstance(upload_result, int) and upload_result != 0:
+                log("⚠️ [ETAPA 0] Upload retornou alerta, mas o pipeline continua.")
+        else:
             upload_result = 1
-            log(f"❌ [ETAPA 0] Upload falhou antes de concluir: {exc}")
-        published = _record_published(state, before_history)
-        log(f"✅ [ETAPA 0] Publicados agora: {published}")
-        if isinstance(upload_result, int) and upload_result != 0:
-            log("⚠️ [ETAPA 0] Upload retornou alerta, mas o pipeline continua.")
+            log("⚠️ [ETAPA 0] Há vídeos pendentes, mas nenhum slot seguro de publicação está disponível.")
 
     if upload_only:
+        unresolved_uploads = _uncertain_upload_count()
+        blocked_videos = _list_blocked_videos()
+        pending_after = _pending_video_count()
+        upload_only_failed = (
+            upload_result != 0
+            or unresolved_uploads != 0
+            or bool(blocked_videos)
+            or pending_after > 0
+        )
+        status = "partial_failure" if upload_only_failed else "upload_only_complete"
         _write_health_report(
-            "upload_only_complete",
+            status,
             state,
             check_type="upload_only",
             pending_before=pending_before,
+            pending_after=pending_after,
             published_today=state.published_today,
+            upload_exit_code=upload_result,
+            unresolved_uploads=unresolved_uploads,
+            quality_blocked_videos=len(blocked_videos),
         )
+        if upload_only_failed:
+            log("⚠️ Upload-only terminou incompleto; consulte o relatório de saúde.")
+            return 1
         log("✨ Etapa de upload concluída (--upload-only ativo).")
         return 0
 
-    if state.remaining_publish_slots <= 0 or state.remaining_generation_attempts <= 0:
+    if _available_publish_slots(state) <= 0 or state.remaining_generation_attempts <= 0:
         log("⏸️ Orçamento do ciclo atual esgotado ou insuficiente para nova geração.")
         state.save()
         _write_health_report(
@@ -358,6 +385,7 @@ async def run_daily_pipeline(count: int = 2, generate_only: bool = False, upload
         )
         return 0
 
+    generation_exit_code = 0
     if not upload_only:
         log(f"\n🎬 [ETAPA 1/3] Gerando até {generation_count} novo(s) vídeo(s) [{lang}] com IA...")
         log("   • IA selecionando tópicos em alta")
@@ -370,13 +398,15 @@ async def run_daily_pipeline(count: int = 2, generate_only: bool = False, upload
         main_args = parse_main_args(["--runs", str(generation_count), "--lang", lang])
         try:
             exit_code = await main_async(main_args)
+            generation_exit_code = 0 if exit_code == 0 else 1
             new_generated = _record_generated(state, before_videos, generation_count)
-            if exit_code == 0:
+            if generation_exit_code == 0:
                 log("✅ [ETAPA 1/3] Geração de vídeos concluída com sucesso!")
             else:
                 log("⚠️ [ETAPA 1/3] Alguns vídeos podem não ter sido gerados completamente.")
             log(f"📦 [ETAPA 1/3] Novos arquivos gerados: {new_generated}")
         except Exception as e:
+            generation_exit_code = 1
             state.record_generation_attempt(generation_count)
             state.save()
             _write_health_report(
@@ -392,16 +422,20 @@ async def run_daily_pipeline(count: int = 2, generate_only: bool = False, upload
 
     if generate_only:
         newly_blocked = _list_blocked_videos() - blocked_before
-        status = "generate_only_degraded" if newly_blocked else "generate_only_complete"
+        generate_only_failed = generation_exit_code != 0 or bool(newly_blocked)
+        status = "generate_only_partial_failure" if generate_only_failed else "generate_only_complete"
         _write_health_report(
             status,
             state,
             check_type="generate_only",
             pending_before=pending_before,
+            generation_exit_code=generation_exit_code,
             newly_quality_blocked=sorted(newly_blocked),
         )
         if newly_blocked:
             log(f"⚠️ Vídeos retidos pelo quality gate: {', '.join(sorted(newly_blocked))}")
+        if generate_only_failed:
+            log("⚠️ Generate-only terminou com falhas; consulte o relatório de saúde.")
             return 1
         log("✨ Etapa de geração concluída (--generate-only ativo).")
         return 0
@@ -410,13 +444,16 @@ async def run_daily_pipeline(count: int = 2, generate_only: bool = False, upload
     if publish_slots <= 0:
         log("⏸️ Sem slots de publicação restantes neste ciclo; pulando upload.")
         state.save()
+        status = "partial_failure" if generation_exit_code != 0 or upload_result != 0 else "no_publish_slots"
         _write_health_report(
-            "no_publish_slots",
+            status,
             state,
             check_type="pipeline",
             pending_before=pending_before,
+            generation_exit_code=generation_exit_code,
+            upload_exit_code=upload_result,
         )
-        return 0
+        return 1 if status == "partial_failure" else 0
 
     log(f"\n📤 [ETAPA 2/3 & 3/3] Enviando vídeos pendentes/gerados para o YouTube Shorts...")
     before_history = _load_json_list_len(HISTORY_FILE)
@@ -431,20 +468,25 @@ async def run_daily_pipeline(count: int = 2, generate_only: bool = False, upload
     newly_blocked = _list_blocked_videos() - blocked_before
     unresolved_uploads = _uncertain_upload_count()
     has_unresolved_uploads = unresolved_uploads != 0
-    final_status = (
-        "completed"
-        if res == 0 and not newly_blocked and not has_unresolved_uploads
-        else "partial_failure"
-    )
+    overall_exit_code = 1 if (
+        res != 0
+        or upload_result != 0
+        or generation_exit_code != 0
+        or newly_blocked
+        or has_unresolved_uploads
+    ) else 0
+    final_status = "completed" if overall_exit_code == 0 else "partial_failure"
     _write_health_report(
         final_status,
         state,
         check_type="pipeline",
         pending_before=pending_before,
         published_now=published,
+        generation_exit_code=generation_exit_code,
+        upload_exit_code=upload_result,
         newly_quality_blocked=sorted(newly_blocked),
         unresolved_uploads=unresolved_uploads,
-        exit_code=res,
+        exit_code=overall_exit_code,
     )
 
     if newly_blocked:
@@ -455,7 +497,7 @@ async def run_daily_pipeline(count: int = 2, generate_only: bool = False, upload
     log("\n" + "═" * 60)
     log("🎉 PIPELINE DIÁRIO CONCLUÍDO!")
     log("═" * 60 + "\n")
-    return 1 if (newly_blocked or has_unresolved_uploads) and res == 0 else res
+    return overall_exit_code
 
 
 def _handle_fatal_error(error: Exception, check_type: str) -> int:
