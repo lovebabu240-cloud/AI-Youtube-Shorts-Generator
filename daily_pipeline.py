@@ -128,6 +128,13 @@ def _uncertain_upload_count() -> int:
         return -1
 
 
+def _available_publish_slots(state: AutomationState) -> int:
+    uncertain = _uncertain_upload_count()
+    if uncertain < 0:
+        return 0
+    return max(0, state.remaining_publish_slots - uncertain)
+
+
 def _pending_video_count() -> int:
     final_videos = _list_final_videos()
     uploaded = _load_uploaded_names()
@@ -249,7 +256,7 @@ async def run_daily_pipeline(count: int = 2, generate_only: bool = False, upload
 
     pending_before = _pending_video_count()
     blocked_before = _list_blocked_videos()
-    publish_slots = state.remaining_publish_slots
+    publish_slots = _available_publish_slots(state)
     if pending_before and publish_slots > 0:
         log(f"\n📤 [ETAPA 0] Existem {pending_before} vídeo(s) pendente(s). Subindo antes de gerar novos.")
         before_history = _load_json_list_len(HISTORY_FILE)
@@ -285,7 +292,7 @@ async def run_daily_pipeline(count: int = 2, generate_only: bool = False, upload
         )
         return 0
 
-    generation_count = state.plan_generation_count(count)
+    generation_count = min(state.plan_generation_count(count), _available_publish_slots(state))
     if generation_count <= 0:
         log("⏸️ Nenhuma geração planejada para este ciclo.")
         state.save()
@@ -345,7 +352,7 @@ async def run_daily_pipeline(count: int = 2, generate_only: bool = False, upload
         log("✨ Etapa de geração concluída (--generate-only ativo).")
         return 0
 
-    publish_slots = state.remaining_publish_slots
+    publish_slots = _available_publish_slots(state)
     if publish_slots <= 0:
         log("⏸️ Sem slots de publicação restantes neste ciclo; pulando upload.")
         state.save()
