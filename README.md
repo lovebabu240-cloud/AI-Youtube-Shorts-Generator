@@ -337,3 +337,4 @@ This project is open-source. Feel free to modify and build your own automation e
 - `assets/final/upload_history.json` contains confirmed successful uploads. Corrupt history or uncertainty ledgers deliberately stop automatic publishing rather than treating every video as new.
 - `assets/upload_ledger.json` protects the direct `main.py --upload` route with content hashes and in-progress states. An unresolved hash is intentionally blocked from automatic re-upload until its YouTube outcome is reconciled.
 - The daily health report is written to `assets/final/automation_health.json` and includes quality-blocked and uncertain-upload counts.
+- Scheduled runs restore the newest pending-video artifact from a previous run, stage the remaining unpublished MP4s before upload, and save them as a new pending artifact. This preserves failed or quota-delayed videos across GitHub's temporary runners (artifact retention: 14 days).
