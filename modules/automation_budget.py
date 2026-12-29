@@ -66,6 +66,9 @@ class AutomationState:
         if STATE_FILE.exists():
             try:
                 raw = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+                if not isinstance(raw, dict):
+                    raise ValueError("state root must be a JSON object")
+
                 state = cls(
                     timezone=str(raw.get("timezone") or DEFAULT_TIMEZONE),
                     cycle_mode=str(raw.get("cycle_mode") or DEFAULT_CYCLE_MODE),
@@ -82,8 +85,12 @@ class AutomationState:
                     last_publish_at=str(raw.get("last_publish_at") or ""),
                     notes=str(raw.get("notes") or ""),
                 )
-            except Exception:
-                state = cls()
+            except Exception as exc:
+                # Never reset quota counters silently: that could exceed daily
+                # generation or publishing limits after a damaged state file.
+                raise RuntimeError(
+                    f"Automation state is unreadable ({STATE_FILE}); refusing to reset counters."
+                ) from exc
         else:
             state = cls()
 
@@ -108,7 +115,13 @@ class AutomationState:
         self.max_generation_attempts = DEFAULT_MAX_GENERATION_ATTEMPTS
 
     def save(self) -> None:
-        STATE_FILE.write_text(json.dumps(asdict(self), ensure_ascii=False, indent=2), encoding="utf-8")
+        STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        temp_path = STATE_FILE.with_name(STATE_FILE.name + ".tmp")
+        with open(temp_path, "w", encoding="utf-8") as handle:
+            json.dump(asdict(self), handle, ensure_ascii=False, indent=2)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_path, STATE_FILE)
 
     @property
     def remaining_generation_attempts(self) -> int:
