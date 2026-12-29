@@ -105,12 +105,17 @@ class ReliabilityRegressionTests(unittest.TestCase):
 
     def test_generation_preflight_fails_fast_without_pexels_key(self):
         args = type("Args", (), {"upload": False})()
+        upload_args = type("Args", (), {"upload": True})()
         with patch.dict(os.environ, {}, clear=True), patch.object(
             main_module.shutil, "which", return_value="/usr/bin/tool"
         ):
             problems = main_module.preflight(args)
+            direct_upload_problems = main_module.preflight(upload_args)
 
         self.assertTrue(any("PEXELS_API_KEY is required for video generation" in item for item in problems))
+        self.assertTrue(
+            any("PEXELS_API_KEY is required for video generation" in item for item in direct_upload_problems)
+        )
 
     def test_corrupt_upload_history_blocks_publishing(self):
         with tempfile.TemporaryDirectory() as temp_dir:
