@@ -349,5 +349,11 @@ class ReliabilityRegressionTests(unittest.TestCase):
         )
 
 
+    def test_direct_and_scheduled_upload_chunk_sizes_are_compatible(self):
+        self.assertEqual(publisher.UPLOAD_CHUNK_SIZE_BYTES, api_uploader.CHUNK_SIZE)
+        self.assertEqual(publisher.UPLOAD_CHUNK_SIZE_BYTES % (256 * 1024), 0)
+        self.assertGreater(publisher.MAX_UPLOAD_RETRIES, 0)
+
+
 if __name__ == "__main__":
     unittest.main()
