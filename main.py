@@ -84,10 +84,17 @@ def _is_lock_stale(lock_info: Dict[str, Any]) -> bool:
         try:
             os.kill(pid, 0)
             return False
+        except ProcessLookupError:
+            # The owning process is definitely gone.
+            return True
+        except PermissionError:
+            # The process exists but cannot be inspected; never steal its lock.
+            return False
         except OSError:
-            pass
+            # Unknown OS errors are treated conservatively as a live owner.
+            return False
         except Exception:
-            pass
+            return False
 
     created_at = lock_info.get("created_at")
     if created_at:
