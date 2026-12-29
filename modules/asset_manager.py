@@ -3,6 +3,7 @@ import random
 import time
 from typing import Optional, Tuple
 
+import ffmpeg
 import requests
 from dotenv import load_dotenv
 
@@ -17,15 +18,14 @@ class AssetManager:
         load_dotenv()
         self.api_key = os.getenv("PEXELS_API_KEY")
         if not self.api_key:
-            raise RuntimeError(
-                "PEXELS_API_KEY is not set. Create a .env file or set the environment variable before running."
-            )
+            print("⚠️ PEXELS_API_KEY is not set. Visual fallback clips will be used when stock search is unavailable.")
         self.base_url = "https://api.pexels.com/videos/search"
-        self.headers = {"Authorization": self.api_key}
+        self.headers = {"Authorization": self.api_key} if self.api_key else {}
 
         # Ensure download directory exists
         self.assets_dir = os.path.join(os.getcwd(), "assets", "video_clips")
         os.makedirs(self.assets_dir, exist_ok=True)
+        self.placeholder_path = os.path.join(self.assets_dir, "_fallback_placeholder.mp4")
 
     @staticmethod
     def _backoff_delay(attempt: int) -> float:
@@ -51,12 +51,40 @@ class AssetManager:
         usable.sort(key=lambda item: item[0], reverse=True)
         return usable[0][1]
 
+    def _ensure_placeholder_clip(self, duration: float = 8.0):
+        """Create a reusable black fallback clip if stock footage is unavailable."""
+        if os.path.exists(self.placeholder_path):
+            return self.placeholder_path
+
+        try:
+            source = ffmpeg.input(
+                f"color=c=black:s=1080x1920:r=30:d={max(1.0, duration):.1f}",
+                f="lavfi",
+            )
+            (
+                ffmpeg.output(
+                    source,
+                    self.placeholder_path,
+                    vcodec="libx264",
+                    pix_fmt="yuv420p",
+                    movflags="faststart",
+                )
+                .run(overwrite_output=True, quiet=True)
+            )
+            return self.placeholder_path
+        except Exception as e:
+            print(f"      ⚠️ Could not create fallback placeholder clip: {e}")
+            return None
+
     def search_video(self, query, duration_min=4, _depth=0):
         """
         Searches Pexels for a portrait video matching the query.
         Returns the download URL or None.
         """
         if not query:
+            return None
+
+        if not self.api_key:
             return None
 
         query = str(query).strip()
@@ -180,11 +208,15 @@ class AssetManager:
         """
         print("🎥 Starting Double-Feature Video Download...")
         video_pairs = []
+        placeholder = self._ensure_placeholder_clip()
 
         for scene in script_data:
             if not isinstance(scene, dict):
                 print("   ❌ Skipping invalid scene payload.")
-                video_pairs.append(None)
+                if placeholder:
+                    video_pairs.append((placeholder, placeholder))
+                else:
+                    video_pairs.append(None)
                 continue
 
             scene_id = scene.get('id', len(video_pairs) + 1)
@@ -209,13 +241,29 @@ class AssetManager:
                 path_b = path_a
                 print(f"      ⚠️ Scene {scene_id} Clip B missing. Using Clip A for both.")
 
+            if not path_a and not path_b and placeholder:
+                path_a = placeholder
+                path_b = placeholder
+                print(f"      ⚠️ Scene {scene_id} using fallback placeholder clip.")
+            elif not path_a or not path_b:
+                placeholder = self._ensure_placeholder_clip()
+                if placeholder:
+                    path_a = path_a or placeholder
+                    path_b = path_b or placeholder
+                    print(f"      ⚠️ Scene {scene_id} patched with fallback placeholder clip.")
+
             # 5. Final Check
             if path_a and path_b:
                 video_pairs.append((path_a, path_b))
                 print(f"   ✅ Scene {scene_id} Ready (A + B).")
             else:
-                print(f"   ❌ Scene {scene_id} Completely Failed (No videos found).")
-                video_pairs.append(None)
+                fallback = self._ensure_placeholder_clip()
+                if fallback:
+                    video_pairs.append((fallback, fallback))
+                    print(f"   ⚠️ Scene {scene_id} fell back to placeholder clip pair.")
+                else:
+                    print(f"   ❌ Scene {scene_id} Completely Failed (No videos found).")
+                    video_pairs.append(None)
 
         return video_pairs
 
