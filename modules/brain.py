@@ -11,7 +11,8 @@ from google import genai
 
 load_dotenv()
 
-DEFAULT_MODEL = "gemini-3.5-flash"
+DEFAULT_MODEL = "gemini-3.8-flash"
+LEGACY_MODEL_ALIASES = {"gemini-3.5-flash": "gemini-3.8-flash"}
 RETRYABLE_STATUSES = (429, 500, 502, 503, 504)
 MAX_RETRY_WAIT = 90
 TOPIC_MEMORY_FILE = os.path.join(os.getcwd(), "assets", "final", "topic_memory.json")
@@ -38,7 +39,11 @@ def _get_client():
 
 
 def _get_model():
-    return os.getenv("GEMINI_MODEL") or DEFAULT_MODEL
+    configured = (os.getenv("GEMINI_MODEL") or DEFAULT_MODEL).strip()
+    model = LEGACY_MODEL_ALIASES.get(configured, configured)
+    if model != configured:
+        print(f"⚠️ GEMINI_MODEL '{configured}' is no longer in the current model catalogue; using '{model}'.")
+    return model
 
 
 def _normalize_topic(topic: str) -> str:
