@@ -9,6 +9,7 @@ from modules.brain import _metadata_cache_key
 import upload_scheduled
 import daily_pipeline
 from modules import publisher
+from modules import uploader as api_uploader
 from modules.uploader import UploadOutcomeUncertain
 
 
@@ -310,6 +311,20 @@ class ReliabilityRegressionTests(unittest.TestCase):
             ):
                 self.assertTrue(publisher._acquire_upload_ledger_lock())
                 publisher._release_upload_ledger_lock()
+
+
+    def test_youtube_api_timeout_is_configurable_and_has_safe_default(self):
+        with patch.dict("os.environ", {"YOUTUBE_REQUEST_TIMEOUT_SECONDS": "25"}, clear=False):
+            self.assertEqual(api_uploader._youtube_request_timeout(), 25.0)
+            self.assertEqual(publisher._youtube_request_timeout(), 25.0)
+
+        with patch.dict("os.environ", {"YOUTUBE_REQUEST_TIMEOUT_SECONDS": "invalid"}, clear=False):
+            self.assertEqual(api_uploader._youtube_request_timeout(), 60.0)
+            self.assertEqual(publisher._youtube_request_timeout(), 60.0)
+
+        with patch.dict("os.environ", {"YOUTUBE_REQUEST_TIMEOUT_SECONDS": "0"}, clear=False):
+            self.assertEqual(api_uploader._youtube_request_timeout(), 60.0)
+            self.assertEqual(publisher._youtube_request_timeout(), 60.0)
 
 
 if __name__ == "__main__":
