@@ -376,7 +376,13 @@ async def run_daily_pipeline(count: int = 2, generate_only: bool = False, upload
     log(f"✅ [ETAPA 2/3 & 3/3] Publicados agora: {published}")
 
     newly_blocked = _list_blocked_videos() - blocked_before
-    final_status = "completed" if res == 0 and not newly_blocked else "partial_failure"
+    unresolved_uploads = _uncertain_upload_count()
+    has_unresolved_uploads = unresolved_uploads != 0
+    final_status = (
+        "completed"
+        if res == 0 and not newly_blocked and not has_unresolved_uploads
+        else "partial_failure"
+    )
     _write_health_report(
         final_status,
         state,
@@ -384,16 +390,19 @@ async def run_daily_pipeline(count: int = 2, generate_only: bool = False, upload
         pending_before=pending_before,
         published_now=published,
         newly_quality_blocked=sorted(newly_blocked),
+        unresolved_uploads=unresolved_uploads,
         exit_code=res,
     )
 
     if newly_blocked:
         log(f"⚠️ Quality gate reteve vídeos sem visuais reais: {', '.join(sorted(newly_blocked))}")
+    if has_unresolved_uploads:
+        log(f"⚠️ Há {unresolved_uploads} upload(s) sem confirmação; slots reservados até reconciliação.")
 
     log("\n" + "═" * 60)
     log("🎉 PIPELINE DIÁRIO CONCLUÍDO!")
     log("═" * 60 + "\n")
-    return 1 if newly_blocked and res == 0 else res
+    return 1 if (newly_blocked or has_unresolved_uploads) and res == 0 else res
 
 
 def _handle_fatal_error(error: Exception, check_type: str) -> int:
