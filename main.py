@@ -490,8 +490,12 @@ def preflight(args=None):
 
     if not os.getenv("GEMINI_API_KEY"):
         print("⚠️ GEMINI_API_KEY is missing — fallback scripts will be used.")
-    if not os.getenv("PEXELS_API_KEY"):
-        print("⚠️ PEXELS_API_KEY is missing — placeholder visuals will be used.")
+    if not os.getenv("PEXELS_API_KEY") and not getattr(args, "upload", False):
+        problems.append(
+            "PEXELS_API_KEY is required for video generation. Configure it as a repository "
+            "Actions secret (or local environment variable); placeholder-only videos are "
+            "blocked from publishing."
+        )
 
     avatar = os.path.join(os.getcwd(), "assets", "avatar", "avatars.mp4")
     if not os.path.exists(avatar):
