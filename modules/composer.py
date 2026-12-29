@@ -15,10 +15,32 @@ class Composer:
         os.makedirs(self.final_dir, exist_ok=True)
         self.transitions = ["fade", "diagbr", "diagtl"]
 
+    def _is_usable_video_file(self, path):
+        if not isinstance(path, str) or not os.path.isfile(path):
+            return False
+        try:
+            if os.path.getsize(path) <= 0:
+                return False
+            probe = ffmpeg.probe(path)
+            streams = probe.get("streams") or []
+            duration = float((probe.get("format") or {}).get("duration") or 0)
+            return duration > 0 and any(
+                stream.get("codec_type") == "video" for stream in streams
+            )
+        except Exception:
+            return False
+
     def _ensure_placeholder_clip(self, duration: float = 8.0):
         """Create a reusable black fallback clip if stock footage is unavailable."""
         if os.path.exists(self.placeholder_path):
-            return self.placeholder_path
+            if self._is_usable_video_file(self.placeholder_path):
+                return self.placeholder_path
+            print("⚠️ Cached scene placeholder is invalid. Regenerating.")
+            try:
+                os.remove(self.placeholder_path)
+            except OSError as exc:
+                print(f"⚠️ Could not remove invalid scene placeholder: {exc}")
+                return None
 
         try:
             source = ffmpeg.input(
@@ -35,6 +57,12 @@ class Composer:
                 )
                 .run(overwrite_output=True, quiet=True)
             )
+            if not self._is_usable_video_file(self.placeholder_path):
+                try:
+                    os.remove(self.placeholder_path)
+                except OSError:
+                    pass
+                raise ValueError("Generated scene placeholder failed video validation")
             return self.placeholder_path
         except Exception as e:
             print(f"⚠️ Could not create placeholder clip: {e}")
