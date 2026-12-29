@@ -129,6 +129,30 @@ def save_uncertain_uploads(entries):
     _atomic_write_json(UNCERTAIN_FILE, entries)
 
 
+def _set_upload_attempt(filename: str, status: str, reason: str = "") -> None:
+    entries = load_uncertain_uploads()
+    now = datetime.now().astimezone().isoformat(timespec="seconds")
+    entry = next((item for item in entries if item.get("filename") == filename), None)
+    if entry is None:
+        entry = {"filename": filename}
+        entries.append(entry)
+    entry.update({
+        "status": status,
+        "reason": reason,
+        "updated_at": now,
+    })
+    if status == "in_progress":
+        entry["started_at"] = now
+    save_uncertain_uploads(entries)
+
+
+def _remove_upload_attempt(filename: str) -> None:
+    entries = load_uncertain_uploads()
+    remaining = [item for item in entries if item.get("filename") != filename]
+    if len(remaining) != len(entries):
+        save_uncertain_uploads(remaining)
+
+
 def get_pending_videos():
     if not os.path.exists(VIDEO_DIR):
         return []
@@ -139,7 +163,19 @@ def get_pending_videos():
         entry.get('filename', entry) if isinstance(entry, dict) else entry
         for entry in history
     ]
-    uncertain_names = {entry["filename"] for entry in load_uncertain_uploads()}
+    uncertain_entries = load_uncertain_uploads()
+    # If history already confirms an upload, clear any leftover in-progress marker
+    # (for example, if the process crashed after history save but before cleanup).
+    stale_markers = [
+        entry["filename"] for entry in uncertain_entries
+        if entry["filename"] in uploaded
+    ]
+    for filename in stale_markers:
+        _remove_upload_attempt(filename)
+    uncertain_names = {
+        entry["filename"] for entry in uncertain_entries
+        if entry["filename"] not in uploaded
+    }
     pending = []
     for video in all_videos:
         if video in uploaded or video in uncertain_names:
@@ -345,6 +381,10 @@ def _upload_batch_locked(count=DEFAULT_VIDEOS_PER_DAY):
         log(f"🏷️  Tags: {', '.join(meta.get('tags', [])[:8])}...")
 
         lang_code = meta.get('language') or 'pt-BR'
+        # Persist an in-progress marker before the network call. If the process
+        # is killed after YouTube accepts the upload but before a response arrives,
+        # the next run will not blindly start a duplicate upload.
+        _set_upload_attempt(video, "in_progress")
         response, error = _upload_with_retry(youtube, video_path, meta, lang_code)
 
         if response:
@@ -360,6 +400,7 @@ def _upload_batch_locked(count=DEFAULT_VIDEOS_PER_DAY):
             history.append(history_entry)
             save_history(history)
             state.save()
+            _remove_upload_attempt(video)
             log(f"🎉 Enviado! https://youtu.be/{response.get('id')}")
         else:
             failed.append({
@@ -367,17 +408,14 @@ def _upload_batch_locked(count=DEFAULT_VIDEOS_PER_DAY):
                 "error": error or "unknown_error"
             })
             if error and error.startswith("UNCERTAIN::"):
-                uncertain_entries = load_uncertain_uploads()
-                if not any(entry.get("filename") == video for entry in uncertain_entries):
-                    uncertain_entries.append({
-                        "filename": video,
-                        "status": "uncertain",
-                        "reason": error[len("UNCERTAIN::"):],
-                        "attempted_at": datetime.now().astimezone().isoformat(timespec="seconds"),
-                    })
-                    save_uncertain_uploads(uncertain_entries)
+                _set_upload_attempt(
+                    video,
+                    "uncertain",
+                    error[len("UNCERTAIN::"):],
+                )
                 log(f"⚠️ Resultado incerto para {video}; suspenso de novas tentativas automáticas.")
             else:
+                _remove_upload_attempt(video)
                 log(f"❌ Falha final no upload: {video}")
 
         if i < len(batch) and state.remaining_publish_slots > 0:
