@@ -37,3 +37,6 @@ jobs:
         run: |
           python -c "import main; import daily_pipeline; import upload_scheduled"
           python -c "import modules.automation_budget; import modules.asset_manager; import modules.audio; import modules.brain; import modules.composer; import modules.uploader"
+
+      - name: Run reliability regression tests
+        run: python -m unittest discover -s tests -v
