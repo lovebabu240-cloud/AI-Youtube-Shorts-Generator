@@ -29,9 +29,16 @@ def _load_ledger() -> dict:
     try:
         with open(UPLOAD_LEDGER_PATH, "r", encoding="utf-8") as handle:
             data = json.load(handle)
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+    except Exception as exc:
+        raise RuntimeError(
+            f"Upload ledger is unreadable ({UPLOAD_LEDGER_PATH}); refusing duplicate uploads."
+        ) from exc
+
+    if not isinstance(data, dict) or any(not isinstance(entry, dict) for entry in data.values()):
+        raise RuntimeError(
+            f"Upload ledger has an invalid format ({UPLOAD_LEDGER_PATH}); refusing duplicate uploads."
+        )
+    return data
 
 
 def _save_ledger(data: dict) -> None:
@@ -141,6 +148,10 @@ class YouTubeUploader:
             if url:
                 print(f"♻️ Skipping duplicate upload for {video_path}. Reusing {url}")
                 return url
+            raise RuntimeError(
+                f"Previous upload for {video_path} is unresolved "
+                f"(status={existing.get('status', 'unknown')}); refusing automatic retry."
+            )
 
         body = {
             "snippet": {
@@ -165,23 +176,46 @@ class YouTubeUploader:
         media = MediaFileUpload(video_path, chunksize=-1, resumable=True, mimetype="video/mp4")
         request = service.videos().insert(part="snippet,status", body=body, media_body=media)
 
+        # Persist the attempt before network transfer. If the process exits after
+        # YouTube accepts it but before the response is saved, the next run blocks
+        # instead of silently creating a second upload.
+        ledger[file_hash] = {
+            "status": "in_progress",
+            "title": title,
+            "video_path": os.path.abspath(video_path),
+            "started_at": datetime.now(timezone.utc).isoformat(),
+        }
+        _save_ledger(ledger)
+
         response = None
         errors = 0
         while response is None:
             try:
                 _, response = request.next_chunk()
             except HttpError as e:
-                # 5xx is transient; anything else (quota, bad metadata) will not
-                # get better by trying again.
-                if e.resp.status in (500, 502, 503, 504) and errors < 3:
+                status_code = getattr(e.resp, "status", None)
+                if status_code in (500, 502, 503, 504) and errors < 3:
                     errors += 1
                     wait = 2 ** errors
-                    print(f"   ⚠️ Transient upload error ({e.resp.status}). Retrying in {wait}s...")
+                    print(f"   ⚠️ Transient upload error ({status_code}). Retrying in {wait}s...")
                     time.sleep(wait)
                     continue
-                raise RuntimeError(f"Upload failed: {e}") from e
+
+                if status_code in (400, 401, 403, 405, 422):
+                    # A definite rejection can safely release the reservation.
+                    ledger.pop(file_hash, None)
+                    _save_ledger(ledger)
+                    raise RuntimeError(f"Upload rejected by YouTube: {e}") from e
+
+                # 404/session loss and exhausted server errors can be ambiguous:
+                # leave the in-progress ledger entry to suppress a duplicate retry.
+                raise RuntimeError(
+                    f"Upload outcome is uncertain after HTTP {status_code}: {e}"
+                ) from e
             except Exception as e:
-                raise RuntimeError(f"Upload failed: {e}") from e
+                # Unknown transport failures may occur after the server accepted
+                # the final chunk. Keep the reservation so the file is not re-sent.
+                raise RuntimeError(f"Upload outcome is uncertain: {e}") from e
 
         video_id = response.get("id")
         if not video_id:
@@ -189,6 +223,7 @@ class YouTubeUploader:
 
         url = f"https://youtube.com/shorts/{video_id}"
         ledger[file_hash] = {
+            "status": "uploaded",
             "url": url,
             "video_id": video_id,
             "title": title,
