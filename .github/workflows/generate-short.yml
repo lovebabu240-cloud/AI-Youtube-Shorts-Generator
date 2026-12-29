@@ -44,9 +44,15 @@ jobs:
     timeout-minutes: 60
 
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
+      - name: Validate workflow mode
+        env:
+          INPUT_GENERATE_ONLY: ${{ github.event.inputs.generate_only || 'false' }}
+          INPUT_UPLOAD_ONLY: ${{ github.event.inputs.upload_only || 'false' }}
+        run: |
+          if [ "$INPUT_GENERATE_ONLY" = "true" ] && [ "$INPUT_UPLOAD_ONLY" = "true" ]; then
+            echo "generate_only and upload_only cannot both be enabled."
+            exit 1
+          fi
 
       - name: Find latest pending-video artifact
         id: previous_pending
@@ -104,17 +110,27 @@ jobs:
           repository: ${{ github.repository }}
           path: assets/final
 
-      - uses: actions/setup-python@v5
+      - name: Checkout repository
+        if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.upload_only != 'true' }}
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.upload_only != 'true' }}
+        uses: actions/setup-python@v5
         with:
           python-version: "3.11"
           cache: pip
 
       - name: Install ffmpeg
+        if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.upload_only != 'true' }}
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg
 
       - name: Install dependencies
+        if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.upload_only != 'true' }}
         run: |
           if [ -f requirements.txt ]; then
             pip install -r requirements.txt
@@ -136,16 +152,6 @@ jobs:
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
         run: python daily_pipeline.py --self-check
-
-      - name: Validate workflow mode
-        env:
-          INPUT_GENERATE_ONLY: ${{ github.event.inputs.generate_only || 'false' }}
-          INPUT_UPLOAD_ONLY: ${{ github.event.inputs.upload_only || 'false' }}
-        run: |
-          if [ "$INPUT_GENERATE_ONLY" = "true" ] && [ "$INPUT_UPLOAD_ONLY" = "true" ]; then
-            echo "generate_only and upload_only cannot both be enabled."
-            exit 1
-          fi
 
       - name: Generate videos
         if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.upload_only != 'true' }}
