@@ -16,7 +16,8 @@ from googleapiclient.http import MediaFileUpload
 SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
 
 TOKEN_URI = "https://oauth2.googleapis.com/token"
-UPLOAD_LEDGER_PATH = os.path.join(os.getcwd(), "assets", "upload_ledger.json")
+PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+UPLOAD_LEDGER_PATH = os.path.join(PROJECT_DIR, "assets", "upload_ledger.json")
 
 
 def _ensure_parent_dir(path: str) -> None:
@@ -56,7 +57,7 @@ def _persist_ledger_reservation() -> None:
     if os.getenv("GITHUB_ACTIONS", "").lower() != "true":
         return
 
-    project_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    project_dir = PROJECT_DIR
     relative_path = os.path.relpath(UPLOAD_LEDGER_PATH, project_dir)
     branch = os.getenv("GITHUB_REF_NAME") or "Main"
     env = os.environ.copy()
