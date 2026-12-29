@@ -491,6 +491,29 @@ class ReliabilityRegressionTests(unittest.TestCase):
         self.assertEqual(write_report.call_args.args[0], "generate_only_partial_failure")
         self.assertEqual(write_report.call_args.kwargs["generation_exit_code"], 1)
 
+    def test_upload_only_fails_preflight_when_refresh_token_missing_and_queue_empty(self):
+        state = automation_budget.AutomationState(
+            cycle_key=automation_budget._cycle_key(),
+            max_videos=4,
+            max_generation_attempts=4,
+        )
+        env = {
+            "YOUTUBE_CLIENT_ID": "configured-client-id",
+            "YOUTUBE_CLIENT_SECRET": "configured-client-secret",
+        }
+        with patch.object(automation_budget.AutomationState, "load", return_value=state), patch.dict(
+            os.environ, env, clear=True
+        ), patch.object(daily_pipeline, "_pending_video_count", return_value=0), patch.object(
+            daily_pipeline, "_write_health_report"
+        ) as write_report, patch.object(daily_pipeline, "log"):
+            result = asyncio.run(
+                daily_pipeline.run_daily_pipeline(count=1, upload_only=True)
+            )
+
+        self.assertEqual(result, 1)
+        self.assertEqual(write_report.call_args.args[0], "upload_preflight_failed")
+        self.assertIn("YOUTUBE_REFRESH_TOKEN", write_report.call_args.kwargs["error"])
+
     def test_upload_only_returns_failure_when_upload_batch_fails(self):
         state = automation_budget.AutomationState(
             cycle_key=automation_budget._cycle_key(),
