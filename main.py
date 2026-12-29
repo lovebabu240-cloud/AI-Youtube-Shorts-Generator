@@ -179,8 +179,50 @@ def _is_valid_scene_list(value: Any) -> bool:
     return True
 
 
+def _has_valid_media_stream(path: Any, stream_type: str) -> bool:
+    """Check that a cached media file is readable and contains the expected stream."""
+    if not isinstance(path, str) or not os.path.isfile(path):
+        return False
+
+    try:
+        if os.path.getsize(path) <= 0:
+            return False
+        result = subprocess.run(
+            [
+                "ffprobe",
+                "-v", "error",
+                "-show_streams",
+                "-show_format",
+                "-of", "json",
+                path,
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        payload = json.loads(result.stdout or "{}")
+        streams = payload.get("streams") or []
+        has_stream = any(stream.get("codec_type") == stream_type for stream in streams)
+        duration = float((payload.get("format") or {}).get("duration") or 0)
+        return has_stream and duration > 0
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError, json.JSONDecodeError):
+        return False
+
+
 def _is_valid_asset_map(value: Any, scene_count: int) -> bool:
-    return isinstance(value, list) and len(value) == scene_count
+    if not isinstance(value, list) or len(value) != scene_count:
+        return False
+
+    for pair in value:
+        # None is an intentional signal to render a generated placeholder.
+        if pair is None:
+            continue
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            return False
+        if not all(_has_valid_media_stream(path, "video") for path in pair):
+            return False
+
+    return True
 
 
 def _is_valid_rendered_scenes(value: Any, expected_count: int, composer: Composer) -> bool:
@@ -401,8 +443,9 @@ async def generate_one(args, run_index: int = 0):
     audio_engine = AudioEngine(voice=voice)
     needs_audio = any(
         not isinstance(scene, dict)
-        or not scene.get("audio_path")
-        or not scene.get("duration")
+        or not _has_valid_media_stream(scene.get("audio_path"), "audio")
+        or not isinstance(scene.get("duration"), (int, float))
+        or scene.get("duration", 0) <= 0
         for scene in script
     )
     if needs_audio:
