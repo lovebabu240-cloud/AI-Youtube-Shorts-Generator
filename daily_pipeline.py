@@ -218,6 +218,8 @@ def _write_health_report(status: str, state: AutomationState, **extra: Any) -> N
     except Exception as exc:
         uncertain_uploads = -1
         metric_errors.append(f"uncertain_uploads: {exc}")
+    if uncertain_uploads < 0 and not any(item.startswith("uncertain_uploads:") for item in metric_errors):
+        metric_errors.append("uncertain_uploads: unreadable or invalid")
 
     report = {
         "timestamp": datetime.now().isoformat(timespec="seconds"),
