@@ -358,6 +358,23 @@ async def run_daily_pipeline(count: int = 2, generate_only: bool = False, upload
         raise ValueError("--generate-only and --upload-only cannot be used together.")
 
     state = AutomationState.load()
+    if upload_only:
+        missing_upload_credentials = [
+            key for key in ("YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET", "YOUTUBE_REFRESH_TOKEN")
+            if not os.getenv(key)
+        ]
+        if missing_upload_credentials:
+            error = "Missing YouTube OAuth configuration: " + ", ".join(missing_upload_credentials)
+            _write_health_report(
+                "upload_preflight_failed",
+                state,
+                check_type="upload_only",
+                error=error,
+                pending_before=_pending_video_count(),
+            )
+            log(f"❌ {error}. Upload phase blocked before checking the queue.")
+            return 1
+
     log("\n" + "═" * 60)
     log(f"🚀 INICIANDO PIPELINE DIÁRIO AUTÔNOMO [{lang}] — AUTOSHORTS AI")
     log(f"📦 Budget atual: {state.summarize()}")
