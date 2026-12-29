@@ -228,5 +228,31 @@ class ReliabilityRegressionTests(unittest.TestCase):
             self.assertEqual(commands[-1], ["git", "push", "origin", "HEAD:Main"])
 
 
+    def test_ci_direct_publisher_reservation_is_pushed(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            ledger_path = Path(temp_dir) / "assets" / "upload_ledger.json"
+            ledger_path.parent.mkdir(parents=True)
+            ledger_path.write_text("{}", encoding="utf-8")
+            completed = [
+                __import__("subprocess").CompletedProcess([], 0, "", ""),
+                __import__("subprocess").CompletedProcess([], 1, "", ""),
+                __import__("subprocess").CompletedProcess([], 0, "", ""),
+                __import__("subprocess").CompletedProcess([], 0, "", ""),
+            ]
+            with patch.dict(
+                "os.environ",
+                {"GITHUB_ACTIONS": "true", "GITHUB_REF_NAME": "Main"},
+                clear=False,
+            ), patch.object(publisher, "PROJECT_DIR", temp_dir), patch.object(
+                publisher, "UPLOAD_LEDGER_PATH", str(ledger_path)
+            ), patch.object(
+                publisher.subprocess, "run", side_effect=completed
+            ) as run:
+                publisher._persist_ledger_reservation()
+
+            commands = [call.args[0] for call in run.call_args_list]
+            self.assertEqual(commands[-1], ["git", "push", "origin", "HEAD:Main"])
+
+
 if __name__ == "__main__":
     unittest.main()
