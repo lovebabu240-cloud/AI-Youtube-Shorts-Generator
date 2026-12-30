@@ -46,6 +46,15 @@ class ContentQualityScorer:
         "shot",
         "video",
     )
+    _GENERIC_STORY_BEATS = (
+        "the first clue is smaller",
+        "the final result is simple",
+        "that is the reason people keep watching",
+        "then the pattern starts to grow",
+        "that is where the twist makes everything click together",
+        "it all lands exactly how you expect now",
+        "suddenly the outcome feels much bigger than the setup suggested",
+    )
     _MOOD_SET = {"hook", "context", "explain", "turn", "reveal", "ending"}
 
     @staticmethod
@@ -81,6 +90,11 @@ class ContentQualityScorer:
         normalized = cls._normalize_text(visual)
         return not normalized or cls._contains_any(normalized, cls._GENERIC_VISUAL_TOKENS)
 
+    @classmethod
+    def _story_is_generic(cls, text: str) -> bool:
+        normalized = cls._normalize_text(text)
+        return bool(normalized) and cls._contains_any(normalized, cls._GENERIC_STORY_BEATS)
+
     @staticmethod
     def _has_rich_fields(scene: Dict[str, Any]) -> bool:
         return all(
@@ -105,6 +119,7 @@ class ContentQualityScorer:
         edit_count = 0
         camera_count = 0
         mood_count = 0
+        generic_story_count = 0
 
         if len(scenes) < ContentQualityScorer.MIN_SCENES:
             score -= 20
@@ -126,6 +141,10 @@ class ContentQualityScorer:
             edit = ContentQualityScorer._normalize_text(scene.get("edit", ""))
             camera = ContentQualityScorer._normalize_text(scene.get("camera", ""))
             mood = ContentQualityScorer._normalize_text(scene.get("mood", ""))
+
+            combined_story_text = f"{text} {voiceover}".strip()
+            if ContentQualityScorer._story_is_generic(combined_story_text):
+                generic_story_count += 1
 
             normalized_texts.append(text or voiceover)
             normalized_visual_pairs.append(f"{visual_1}|{visual_2}")
@@ -197,6 +216,10 @@ class ContentQualityScorer:
         if last_text and not ContentQualityScorer._contains_any(last_text, ContentQualityScorer._PAYOFF_TRIGGERS):
             score -= 5
             issues.append("weak_payoff")
+
+        if generic_story_count:
+            score -= min(18, 8 + generic_story_count * 2)
+            issues.append("generic_story_beats")
 
         if strong_scene_count < max(4, len(scenes) - 1):
             score -= 5
