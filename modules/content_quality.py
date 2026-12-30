@@ -87,6 +87,11 @@ class ContentQualityScorer:
         normalized_texts: List[str] = []
         normalized_visual_pairs: List[str] = []
         strong_scene_count = 0
+        rich_scene_count = 0
+        dialogue_count = 0
+        sound_count = 0
+        caption_count = 0
+        edit_count = 0
 
         if len(scenes) < ContentQualityScorer.MIN_SCENES:
             score -= 20
@@ -101,6 +106,11 @@ class ContentQualityScorer:
             text = ContentQualityScorer._normalize_text(scene.get("text", ""))
             visual_1 = ContentQualityScorer._normalize_text(scene.get("visual_1", ""))
             visual_2 = ContentQualityScorer._normalize_text(scene.get("visual_2", ""))
+            dialogue = ContentQualityScorer._normalize_text(scene.get("dialogue", ""))
+            sound = ContentQualityScorer._normalize_text(scene.get("sound", ""))
+            captions = ContentQualityScorer._normalize_text(scene.get("captions", ""))
+            edit = ContentQualityScorer._normalize_text(scene.get("edit", ""))
+            camera = ContentQualityScorer._normalize_text(scene.get("camera", ""))
             normalized_texts.append(text)
             normalized_visual_pairs.append(f"{visual_1}|{visual_2}")
 
@@ -120,6 +130,18 @@ class ContentQualityScorer:
             if ContentQualityScorer._visual_is_generic(visual_1) or ContentQualityScorer._visual_is_generic(visual_2):
                 score -= 3
                 issues.append(f"generic_visuals_{index}")
+
+            if dialogue:
+                dialogue_count += 1
+            if sound:
+                sound_count += 1
+            if captions:
+                caption_count += 1
+            if edit or camera:
+                edit_count += 1
+
+            if dialogue and sound and captions:
+                rich_scene_count += 1
 
         unique_text_ratio = len(set(normalized_texts)) / len(normalized_texts)
         unique_visual_ratio = len(set(normalized_visual_pairs)) / len(normalized_visual_pairs)
@@ -158,6 +180,20 @@ class ContentQualityScorer:
 
         if len(scenes) >= 6 and unique_text_ratio >= 0.95 and unique_visual_ratio >= 0.95 and hook_strength >= 0.65:
             score += 2
+
+        richness_bonus = 0
+        scene_total = max(1, len(scenes))
+        if dialogue_count / scene_total >= 0.6:
+            richness_bonus += 2
+        if sound_count / scene_total >= 0.6:
+            richness_bonus += 1
+        if caption_count / scene_total >= 0.6:
+            richness_bonus += 1
+        if edit_count / scene_total >= 0.6:
+            richness_bonus += 1
+        if rich_scene_count / scene_total >= 0.5:
+            richness_bonus += 2
+        score += richness_bonus
 
         score = max(0, min(100, score))
         return {
