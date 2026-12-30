@@ -83,6 +83,16 @@ class Composer:
         return voiceover[:96]
 
     @staticmethod
+    def _escape_ass_text(text: str) -> str:
+        clean = " ".join(str(text or "").split())
+        return (
+            clean.replace("\\", "\\\\")
+            .replace("{", "\\{")
+            .replace("}", "\\}")
+            .replace(",", "，")
+        )
+
+    @staticmethod
     def _wrap_caption(text: str, width: int = 28, max_lines: int = 2) -> str:
         clean = " ".join(str(text or "").split())
         if not clean:
@@ -93,7 +103,7 @@ class Composer:
         return "\\N".join(lines[:max_lines])
 
     def _write_scene_subtitle(self, scene_id: int, duration: float, caption: str) -> str | None:
-        caption = self._wrap_caption(caption)
+        caption = self._wrap_caption(self._escape_ass_text(caption))
         if not caption:
             return None
 
@@ -107,7 +117,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,DejaVu Sans,56,&H00FFFFFF,&H00FFFFFF,&H00000000,&H7F000000,1,0,0,0,100,100,0,0,1,5,1,2,70,70,165,1
+Style: Default,DejaVu Sans,58,&H00FFFFFF,&H00FFFFFF,&H00000000,&H7F000000,1,0,0,0,100,100,0,0,1,6,1,2,80,80,205,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -221,8 +231,8 @@ Dialogue: 0,0:00:00.00,0:00:{end_seconds:05.2f},Default,,0,0,0,,{caption}
         Iterates script, handles Avatar injection logic (TWICE), and renders individual scenes.
         """
         rendered_paths = []
-        avatar_indices = []
 
+        avatar_indices = []
         if len(script_data) >= 4 and os.path.exists(self.avatar_path):
             valid_range = list(range(1, len(script_data) - 1))
             count_to_pick = 2 if len(valid_range) >= 2 else 1
