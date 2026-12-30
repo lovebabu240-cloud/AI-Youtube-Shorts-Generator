@@ -23,8 +23,8 @@ TOPIC_MEMORY_FILE = os.path.join(os.getcwd(), "assets", "final", "topic_memory.j
 SCRIPT_CACHE_DIR = os.path.join(os.getcwd(), "assets", "final", "script_cache")
 METADATA_CACHE_DIR = os.path.join(os.getcwd(), "assets", "final", "metadata_cache")
 RECENT_TOPIC_LIMIT = 12
-QUALITY_SCORE_THRESHOLD = 70
-OPTIMIZER_SCORE_THRESHOLD = 0.55
+QUALITY_SCORE_THRESHOLD = 80
+OPTIMIZER_SCORE_THRESHOLD = 0.68
 
 FALLBACK_TOPICS = [
     "Why humans yawn",
@@ -89,6 +89,17 @@ CAMERA_BY_MOOD = {
     "ending": "stable wide shot",
 }
 
+PACE_BY_MOOD = {
+    "hook": "fast",
+    "context": "medium",
+    "explain": "medium",
+    "reveal": "fast",
+    "turn": "fast",
+    "ending": "slow",
+}
+
+MOODS = ("hook", "context", "explain", "turn", "reveal", "ending")
+
 
 def _get_client():
     api_key = os.getenv("GEMINI_API_KEY")
@@ -110,7 +121,7 @@ def _get_model():
 
 
 def _normalize_topic(topic: str) -> str:
-    return re.sub(r"\s+", " ", str(topic or "").strip().lower())
+    return re.sub(r"\s+", " ", str(topic or "")).strip().lower()
 
 
 def _cache_key(topic: str, lang: str) -> str:
@@ -228,6 +239,102 @@ class ContentBrain:
         return re.sub(r"\s+", " ", str(value or "")).strip()
 
     @staticmethod
+    def _scene_label(index: int) -> str:
+        labels = ("hook", "setup", "build", "turn", "reveal", "payoff", "ending", "finale")
+        return labels[index] if index < len(labels) else f"beat_{index + 1}"
+
+    @staticmethod
+    def _best_mood(value: Any, index: int) -> str:
+        mood = ContentBrain._compact_text(value).lower()
+        if mood in MOODS:
+            return mood
+        return MOODS[min(index, len(MOODS) - 1)]
+
+    @staticmethod
+    def _derive_dialogue(text: str, mood: str) -> str:
+        text = ContentBrain._compact_text(text)
+        if not text:
+            return ""
+        if mood == "hook":
+            return "Wait... what?"
+        if mood == "turn":
+            return "That changes everything."
+        if mood == "reveal":
+            return "No way — that is the twist."
+        if mood == "ending":
+            return "That is the part people remember."
+        words = text.split()
+        return " ".join(words[: min(12, len(words))])
+
+    @staticmethod
+    def _default_voiceover(text: str, dialogue: str) -> str:
+        text = ContentBrain._compact_text(text)
+        dialogue = ContentBrain._compact_text(dialogue)
+        return text or dialogue
+
+    @staticmethod
+    def _scene_defaults(scene: Dict[str, Any], index: int) -> Dict[str, Any]:
+        mood = ContentBrain._best_mood(scene.get("mood"), index)
+        text = ContentBrain._compact_text(scene.get("text") or scene.get("voiceover") or scene.get("dialogue"))
+        dialogue = ContentBrain._compact_text(scene.get("dialogue")) or ContentBrain._derive_dialogue(text, mood)
+        voiceover = ContentBrain._compact_text(scene.get("voiceover")) or ContentBrain._default_voiceover(text, dialogue)
+        captions = ContentBrain._compact_text(scene.get("captions") or scene.get("caption"))
+        if not captions:
+            captions = dialogue or voiceover or text
+        captions = captions[:72]
+        visual_1 = ContentBrain._compact_text(scene.get("visual_1"))
+        visual_2 = ContentBrain._compact_text(scene.get("visual_2"))
+        sound = ContentBrain._compact_text(scene.get("sound")) or SOUND_BY_MOOD.get(mood, SOUND_BY_MOOD["context"])
+        edit = ContentBrain._compact_text(scene.get("edit")) or EDIT_BY_MOOD.get(mood, EDIT_BY_MOOD["context"])
+        camera = ContentBrain._compact_text(scene.get("camera")) or CAMERA_BY_MOOD.get(mood, CAMERA_BY_MOOD["context"])
+        pace = ContentBrain._compact_text(scene.get("pace")) or PACE_BY_MOOD.get(mood, "medium")
+        beat = ContentBrain._compact_text(scene.get("beat")) or ContentBrain._scene_label(index)
+        hook = ContentBrain._compact_text(scene.get("hook")) or ContentBrain._scene_label(index)
+        action = ContentBrain._compact_text(scene.get("action")) or beat
+        return {
+            "id": index + 1,
+            "beat": beat,
+            "hook": hook,
+            "mood": mood,
+            "pace": pace,
+            "text": text,
+            "voiceover": voiceover,
+            "dialogue": dialogue,
+            "captions": captions,
+            "visual_1": visual_1,
+            "visual_2": visual_2,
+            "sound": sound,
+            "edit": edit,
+            "camera": camera,
+            "action": action,
+        }
+
+    @staticmethod
+    def _sanitize(script_data: Any) -> List[Dict[str, Any]]:
+        if isinstance(script_data, dict):
+            candidate = script_data.get("scenes") or script_data.get("script") or script_data.get("items") or []
+        else:
+            candidate = script_data
+
+        if not isinstance(candidate, list):
+            return []
+
+        scenes: List[Dict[str, Any]] = []
+        for scene in candidate:
+            if not isinstance(scene, dict):
+                continue
+            coerced = ContentBrain._scene_defaults(scene, len(scenes))
+            if not coerced["text"]:
+                continue
+            if not coerced["visual_1"] or not coerced["visual_2"]:
+                continue
+            if not coerced["voiceover"]:
+                coerced["voiceover"] = coerced["text"]
+            scenes.append(coerced)
+
+        return scenes
+
+    @staticmethod
     def _is_valid_script(script_data) -> bool:
         if not isinstance(script_data, list) or len(script_data) < 6:
             return False
@@ -236,7 +343,13 @@ class ContentBrain:
                 return False
             if not str(scene.get("text", "")).strip():
                 return False
+            if not str(scene.get("voiceover", "") or scene.get("text", "")).strip():
+                return False
             if not str(scene.get("visual_1", "")).strip() or not str(scene.get("visual_2", "")).strip():
+                return False
+            if not str(scene.get("captions", "")).strip():
+                return False
+            if not str(scene.get("sound", "")).strip() or not str(scene.get("edit", "")).strip() or not str(scene.get("camera", "")).strip():
                 return False
         return True
 
@@ -268,124 +381,122 @@ class ContentBrain:
         )
 
     @staticmethod
-    def _hook_line(topic: str) -> str:
-        return f"Why {topic.lower()} still surprises people today."
+    def _revision_prompt(topic: str, lang_instruction: str, prior_script: List[Dict[str, Any]], quality: Dict[str, Any]) -> str:
+        issues = quality.get("issues", []) or []
+        issue_block = "\n".join(f"- {issue}" for issue in issues) or "- none"
+        return f"""
+You are the lead Shorts director, scriptwriter, sound designer, and editor.
+Topic: {topic}
+
+Fix the previous draft so it genuinely competes with top YouTube Shorts in this niche.
+
+Quality issues:
+{issue_block}
+
+Rules:
+- Write strictly in {lang_instruction}.
+- Produce 6 to 8 scenes only.
+- The first scene must be an immediate hook.
+- Every scene must include: text, voiceover, dialogue, captions, visual_1, visual_2, sound, edit, camera, mood, pace.
+- Keep captions short and punchy.
+- Make the story feel like a mini-episode with setup, escalation, reveal, and payoff.
+- No robotic narration, filler, or static stickman-style scenes.
+- visual_1 and visual_2 must be literal stock search terms in English.
+- Return ONLY strict JSON as an array of scene objects.
+
+Previous draft:
+{json.dumps(prior_script, ensure_ascii=False)}
+""".strip()
 
     @staticmethod
-    def _extract_keywords(text: str, limit: int = 3) -> List[str]:
-        words = [w for w in re.findall(r"[A-Za-z][A-Za-z0-9'-]{2,}", text.lower()) if len(w) > 2]
-        seen = []
-        for word in words:
-            if word not in seen:
-                seen.append(word)
-            if len(seen) >= limit:
-                break
-        return seen
-
-    @classmethod
-    def _default_visuals(cls, text: str, topic: str, idx: int) -> tuple[str, str]:
-        keywords = cls._extract_keywords(text + " " + topic, 4)
-        base = " ".join(keywords[:2]) if keywords else _normalize_topic(topic)
-        visual_1 = base or _normalize_topic(topic) or "cinematic close-up"
-        visual_2 = f"{base} reaction" if base else "reaction shot"
-        if idx == 0:
-            visual_1 = f"{topic} dramatic close-up"
-            visual_2 = f"{topic} fast reveal"
-        return visual_1.strip(), visual_2.strip()
-
-    @classmethod
-    def _default_dialogue(cls, text: str) -> str:
-        words = text.strip().split()
-        if not words:
-            return ""
-        snippet = " ".join(words[:10]).rstrip(".,!? ")
-        return f'"{snippet}!"' if snippet else ""
+    def _metadata_summary(quality: Dict[str, Any]) -> str:
+        score = quality.get("score", 0)
+        status = quality.get("status", "blocked")
+        issues = quality.get("issues", []) or []
+        issue_text = ", ".join(issues[:8]) if issues else "none"
+        return f"score={score}, status={status}, issues={issue_text}"
 
     @staticmethod
-    def _default_sound(mood: str, idx: int) -> str:
-        if idx == 0:
-            return "impact hit, quick bass pulse"
-        return SOUND_BY_MOOD.get(mood, "subtle ambience")
+    def _metadata_revision_prompt(topic: str, narration: str, prior_metadata: Dict[str, Any], quality: Dict[str, Any]) -> str:
+        issues = quality.get("issues", []) or []
+        issue_block = "\n".join(f"- {issue}" for issue in issues) or "- none"
+        return f"""
+You are the metadata strategist for a high-retention YouTube Shorts channel.
+Topic: {topic}
+Narration: {narration}
 
-    @staticmethod
-    def _default_edit(mood: str) -> str:
-        return EDIT_BY_MOOD.get(mood, "clean cut, motion text")
+Improve the current metadata so it is more clickable and searchable.
 
-    @staticmethod
-    def _default_camera(mood: str) -> str:
-        return CAMERA_BY_MOOD.get(mood, "medium shot")
+Current metadata issues:
+{issue_block}
 
-    @staticmethod
-    def _default_caption(text: str) -> str:
-        words = text.split()
-        caption = " ".join(words[:6]) if words else ""
-        return caption.strip()
+Rules:
+- Return only strict JSON.
+- title: 40-80 characters, curiosity-driven, no spam punctuation.
+- description: 2-3 clear sentences, then a blank line, then "#Shorts".
+- tags: 8-12 lowercase search keywords.
 
-    @classmethod
-    def _clean_scene(cls, scene: Dict[str, Any], idx: int, topic: str, lang: str) -> Optional[Dict[str, Any]]:
-        text = cls._compact_text(scene.get("text", ""))
-        if not text:
-            return None
+Current draft:
+{json.dumps(prior_metadata, ensure_ascii=False)}
+""".strip()
 
-        mood = cls._compact_text(scene.get("mood", "")) or ("hook" if idx == 0 else "context")
-        visual_1 = cls._compact_text(scene.get("visual_1", ""))
-        visual_2 = cls._compact_text(scene.get("visual_2", ""))
-        if not visual_1 or not visual_2:
-            visual_1, visual_2 = cls._default_visuals(text, topic, idx)
+    def get_trending_topic(self):
+        recent_topics = _load_topic_memory()
+        recent_block = "\n".join(f"- {topic}" for topic in recent_topics[-RECENT_TOPIC_LIMIT:]) or "- none"
+        prompt = (
+            "Give me 3 specific, viral, and engaging topic candidates for a Short Documentary. "
+            "They should be engaging did-you-know facts or fun, intriguing ideas. "
+            "Return ONLY strict JSON as a list of strings. Avoid repeating these recent topics if possible:\n"
+            f"{recent_block}\n"
+            "Return only JSON, no markdown."
+        )
+        try:
+            response = _generate(prompt)
+            raw_text = (response.text or "").strip().replace("```json", "").replace("```", "").strip()
+            candidates: List[str] = []
+            parsed = None
+            if raw_text:
+                try:
+                    parsed = json.loads(raw_text)
+                except Exception:
+                    parsed = None
 
-        dialogue = cls._compact_text(scene.get("dialogue", ""))
-        if not dialogue:
-            dialogue = cls._default_dialogue(text)
+            if isinstance(parsed, list):
+                candidates = [str(item).strip() for item in parsed if str(item).strip()]
+            elif raw_text:
+                candidates = [line.strip("-• \t") for line in raw_text.splitlines() if line.strip()]
+                if not candidates:
+                    candidates = [raw_text]
 
-        sound = cls._compact_text(scene.get("sound", "")) or cls._default_sound(mood, idx)
-        edit = cls._compact_text(scene.get("edit", "")) or cls._default_edit(mood)
-        camera = cls._compact_text(scene.get("camera", "")) or cls._default_camera(mood)
-        captions = cls._compact_text(scene.get("captions", "")) or cls._default_caption(text)
-        shot = cls._compact_text(scene.get("shot", "")) or ("close-up" if idx == 0 else "medium")
+            ranked = rank_topics(candidates, recent_topics)
+            if ranked:
+                topic = ranked[0]["topic"]
+                if topic:
+                    print(f"🎯 Selected Topic: {topic}")
+                    _remember_topic(topic)
+                    return topic
 
-        return {
-            "id": idx + 1,
-            "text": text,
-            "dialogue": dialogue,
-            "sound": sound,
-            "captions": captions,
-            "edit": edit,
-            "camera": camera,
-            "shot": shot,
-            "visual_1": visual_1,
-            "visual_2": visual_2,
-            "mood": mood,
-        }
+            if candidates:
+                topic = candidates[0]
+                if _normalize_topic(topic) not in {_normalize_topic(t) for t in recent_topics}:
+                    print(f"🎯 Selected Topic: {topic}")
+                    _remember_topic(topic)
+                    return topic
+        except Exception as e:
+            print(f"   ⚠️ Topic selection failed: {e}. Using fallback topic.")
 
-    @classmethod
-    def _sanitize(cls, script_data: Any, topic: str = "", lang: str = "en") -> List[Dict[str, Any]]:
-        if isinstance(script_data, dict):
-            if isinstance(script_data.get("scenes"), list):
-                script_data = script_data["scenes"]
-            elif isinstance(script_data.get("script"), list):
-                script_data = script_data["script"]
-        if not isinstance(script_data, list):
-            return []
+        topic = _pick_fallback_topic(recent_topics)
+        print(f"🎯 Selected Topic: {topic}")
+        _remember_topic(topic)
+        return topic
 
-        cleaned: List[Dict[str, Any]] = []
-        for idx, scene in enumerate(script_data):
-            if not isinstance(scene, dict):
-                continue
-            normalized = cls._clean_scene(scene, len(cleaned), topic=topic, lang=lang)
-            if normalized:
-                cleaned.append(normalized)
-        return cleaned
-
-    @staticmethod
-    def _score_script(script_data):
+    def _score_script(self, script_data):
         return ContentQualityScorer.score_script(script_data)
 
-    @staticmethod
-    def _score_content(script_data):
+    def _score_content(self, script_data):
         return score_content_script(script_data)
 
-    @staticmethod
-    def _score_metadata(metadata: Dict[str, Any]) -> Dict[str, Any]:
+    def _score_metadata(self, metadata: Dict[str, Any]) -> Dict[str, Any]:
         if not isinstance(metadata, dict):
             return {"score": 0, "status": "blocked", "issues": ["missing_metadata"]}
 
@@ -431,217 +542,132 @@ class ContentBrain:
                 issues.append("tags_not_lowercase")
 
         score = max(0, score)
-        return {"score": score, "status": "passed" if score >= 70 else "blocked", "issues": issues}
+        return {
+            "score": score,
+            "status": "passed" if score >= 70 else "blocked",
+            "issues": issues,
+        }
 
-    @staticmethod
-    def _extract_json(text: str) -> Any:
-        cleaned = (text or "").strip()
-        cleaned = cleaned.replace("```json", "").replace("```", "").strip()
-        if not cleaned:
-            return None
-        try:
-            return json.loads(cleaned)
-        except Exception:
-            pass
-
-        first_list = cleaned.find("[")
-        last_list = cleaned.rfind("]")
-        if first_list != -1 and last_list != -1 and last_list > first_list:
-            candidate = cleaned[first_list : last_list + 1]
-            try:
-                return json.loads(candidate)
-            except Exception:
-                pass
-
-        first_obj = cleaned.find("{")
-        last_obj = cleaned.rfind("}")
-        if first_obj != -1 and last_obj != -1 and last_obj > first_obj:
-            candidate = cleaned[first_obj : last_obj + 1]
-            try:
-                return json.loads(candidate)
-            except Exception:
-                pass
-        return None
-
-    @classmethod
-    def _script_prompt(cls, topic: str, lang_instruction: str) -> str:
-        return f"""
-You are the lead scriptwriter for a high-retention YouTube Shorts channel.
-Topic: {topic}
-
-Create a SHORTS package that feels like a real video, not a robotic summary.
-
-Rules:
-- Write strictly in {lang_instruction}.
-- Produce 8 to 9 scenes.
-- Keep the story moving: hook -> tension -> explanation -> reveal -> payoff.
-- Every scene must feel visual and cinematic.
-- Use real dialogue where possible. The dialogue must sound human, not institutional.
-- Do not write flat narration. Vary pacing, emotion, and sentence length.
-- Captions must be short, punchy, and readable on a phone.
-- Sound cues must be specific: hit, whoosh, riser, beat drop, hush, etc.
-- Edit cues must describe motion, cut style, or caption behavior.
-- visual_1 and visual_2 must be different.
-- Return ONLY strict JSON as an array of scene objects.
-
-Each scene object must contain:
-{{
-  "id": 1,
-  "text": "spoken line",
-  "dialogue": "optional short dialogue line",
-  "sound": "sound cue",
-  "captions": "short caption text",
-  "edit": "edit cue",
-  "camera": "camera cue",
-  "shot": "shot type",
-  "visual_1": "first search term",
-  "visual_2": "second search term",
-  "mood": "hook|context|explain|reveal|turn|ending"
-}}
-""".strip()
-
-    @staticmethod
-    def _revision_prompt(topic: str, lang_instruction: str, prior_script: List[Dict[str, Any]], quality: Dict[str, Any]) -> str:
-        issues = quality.get("issues", []) or []
-        issue_block = "\n".join(f"- {issue}" for issue in issues) or "- none"
-        return f"""
-You are the lead scriptwriter for a high-retention YouTube Shorts channel.
-Topic: {topic}
-
-Rewrite the draft so it becomes a real Shorts video, not a robotic recap.
-
-Quality issues:
-{issue_block}
-
-Rules:
-- Write strictly in {lang_instruction}.
-- Keep the story cinematic, emotional, and easy to follow.
-- Add dialogue, sound cues, caption cues, edit cues, and camera cues.
-- Scene 1 must hook instantly.
-- The ending must pay off the setup.
-- Every scene must include both visual_1 and visual_2.
-- Return ONLY strict JSON as an array of scene objects.
-
-Previous draft:
-{json.dumps(prior_script, ensure_ascii=False)}
-""".strip()
-
-    @staticmethod
-    def _metadata_summary(quality: Dict[str, Any]) -> str:
-        score = quality.get("score", 0)
-        status = quality.get("status", "blocked")
-        issues = quality.get("issues", []) or []
-        issue_text = ", ".join(issues[:8]) if issues else "none"
-        return f"score={score}, status={status}, issues={issue_text}"
-
-    @staticmethod
-    def _metadata_revision_prompt(
-        topic: str,
-        narration: str,
-        prior_metadata: Dict[str, Any],
-        quality: Dict[str, Any],
-    ) -> str:
-        issues = quality.get("issues", []) or []
-        issue_block = "\n".join(f"- {issue}" for issue in issues) or "- none"
-        return f"""
-You are the metadata strategist for a high-retention YouTube Shorts channel.
-Topic: {topic}
-Narration: {narration}
-
-Improve the current metadata so it is more clickable and searchable.
-
-Current metadata issues:
-{issue_block}
-
-Rules:
-- Return only strict JSON.
-- title: 40-80 characters, curiosity-driven, no spam punctuation.
-- description: 2-3 clear sentences, then a blank line, then "#Shorts".
-- tags: 8-12 lowercase search keywords.
-
-Current draft:
-{json.dumps(prior_metadata, ensure_ascii=False)}
-""".strip()
-
-    def get_trending_topic(self):
-        recent_topics = _load_topic_memory()
-        recent_block = "\n".join(f"- {topic}" for topic in recent_topics[-RECENT_TOPIC_LIMIT:]) or "- none"
-        prompt = (
-            "Give me 3 specific, viral, and engaging topic candidates for a Short Documentary. "
-            "They should be engaging did-you-know facts or fun, intriguing news ideas. "
-            "Return ONLY strict JSON as a list of strings. Avoid repeating these recent topics if possible:\n"
-            f"{recent_block}\n"
-            "Return only JSON, no markdown."
-        )
-        try:
-            response = _generate(prompt)
-            raw_text = (response.text or "").strip()
-            parsed = self._extract_json(raw_text)
-            candidates: List[str] = []
-
-            if isinstance(parsed, list):
-                candidates = [str(item).strip() for item in parsed if str(item).strip()]
-            elif raw_text:
-                candidates = [line.strip("-• \t") for line in raw_text.splitlines() if line.strip()]
-                if not candidates:
-                    candidates = [raw_text]
-
-            ranked = rank_topics(candidates, recent_topics)
-            if ranked:
-                topic = ranked[0]["topic"]
-                if topic:
-                    print(f"🎯 Selected Topic: {topic}")
-                    _remember_topic(topic)
-                    return topic
-
-            if candidates:
-                topic = candidates[0]
-                if _normalize_topic(topic) not in {_normalize_topic(t) for t in recent_topics}:
-                    print(f"🎯 Selected Topic: {topic}")
-                    _remember_topic(topic)
-                    return topic
-        except Exception as e:
-            print(f"   ⚠️ Topic selection failed: {e}. Using fallback topic.")
-
-        topic = _pick_fallback_topic(recent_topics)
-        print(f"🎯 Selected Topic: {topic}")
-        _remember_topic(topic)
-        return topic
-
-    def _fallback_script(self, topic: str, lang: str = "en") -> List[Dict[str, Any]]:
-        lang_is_pt = lang == "pt-BR"
-        hook = f"Why {topic.lower()} still surprises people today." if not lang_is_pt else f"Por que {topic.lower()} ainda surpreende todo mundo hoje."
-        lines = [
-            (hook, "hook", "A, B, C"),
-            ("The first clue feels simple, but the real reason hides underneath.", "context", "soft pulse"),
-            ("Someone in the scene says it sounds impossible, and that is exactly the point.", "context", "whoosh"),
-            ("The next detail changes the whole meaning of what we saw before.", "turn", "riser"),
-            ("A quick explanation shows the mechanism without killing the suspense.", "explain", "tick"),
-            ("Then the story snaps into place with a clear visual payoff.", "reveal", "impact"),
-            ("The reaction is bigger than the setup, which keeps the pacing alive.", "turn", "beat drop"),
-            ("That is why the ending lands and the topic stays memorable.", "ending", "resolve"),
-        ]
-        scenes: List[Dict[str, Any]] = []
-        for idx, (text, mood, sound_hint) in enumerate(lines, start=1):
-            visual_1, visual_2 = self._default_visuals(text, topic, idx - 1)
-            scenes.append(
+    def _fallback_script(self, topic: str, lang: str) -> List[Dict[str, Any]]:
+        if lang == "pt-BR":
+            outline = [
                 {
-                    "id": idx,
-                    "text": text,
-                    "dialogue": self._default_dialogue(text),
-                    "sound": sound_hint,
-                    "captions": self._default_caption(text),
-                    "edit": self._default_edit(mood),
-                    "camera": self._default_camera(mood),
-                    "shot": "close-up" if idx == 1 else "medium",
-                    "visual_1": visual_1,
-                    "visual_2": visual_2,
-                    "mood": mood,
-                }
-            )
-        return scenes
+                    "text": f"Why does {topic.lower()} feel impossible at first?",
+                    "voiceover": f"Why does {topic.lower()} feel impossible at first?",
+                    "dialogue": "Wait... what is going on?",
+                    "captions": "Unexpected hook",
+                    "visual_1": "surprised face close up",
+                    "visual_2": "dramatic reveal close up",
+                    "mood": "hook",
+                },
+                {
+                    "text": f"The first clue is smaller than most people notice.",
+                    "voiceover": f"The first clue is smaller than most people notice.",
+                    "dialogue": "That tiny detail matters.",
+                    "captions": "Tiny clue",
+                    "visual_1": "small detail macro",
+                    "visual_2": "person inspecting object",
+                    "mood": "context",
+                },
+                {
+                    "text": "Then the pattern starts to grow and the story changes fast.",
+                    "voiceover": "Then the pattern starts to grow and the story changes fast.",
+                    "dialogue": "Now it is getting serious.",
+                    "captions": "Pattern grows",
+                    "visual_1": "growing pattern graphic",
+                    "visual_2": "fast motion streaks",
+                    "mood": "explain",
+                },
+                {
+                    "text": "That is where the twist makes everything click together.",
+                    "voiceover": "That is where the twist makes everything click together.",
+                    "dialogue": "That changes everything.",
+                    "captions": "The twist",
+                    "visual_1": "light bulb moment",
+                    "visual_2": "story twist reveal",
+                    "mood": "turn",
+                },
+                {
+                    "text": "The final result is simple, sharp, and memorable.",
+                    "voiceover": "The final result is simple, sharp, and memorable.",
+                    "dialogue": "Now it makes sense.",
+                    "captions": "Simple payoff",
+                    "visual_1": "clear summary graphic",
+                    "visual_2": "satisfied reaction",
+                    "mood": "reveal",
+                },
+                {
+                    "text": "That is the reason people keep watching until the end.",
+                    "voiceover": "That is the reason people keep watching until the end.",
+                    "dialogue": "And that is the point.",
+                    "captions": "Keep watching",
+                    "visual_1": "watching till end",
+                    "visual_2": "final punch line",
+                    "mood": "ending",
+                },
+            ]
+            return self._sanitize(outline)
+
+        outline = [
+            {
+                "text": f"Why does {topic.lower()} feel impossible at first?",
+                "voiceover": f"Why does {topic.lower()} feel impossible at first?",
+                "dialogue": "Wait... what is going on?",
+                "captions": "Unexpected hook",
+                "visual_1": "surprised face close up",
+                "visual_2": "dramatic reveal close up",
+                "mood": "hook",
+            },
+            {
+                "text": f"The first clue is smaller than most people notice.",
+                "voiceover": f"The first clue is smaller than most people notice.",
+                "dialogue": "That tiny detail matters.",
+                "captions": "Tiny clue",
+                "visual_1": "small detail macro",
+                "visual_2": "person inspecting object",
+                "mood": "context",
+            },
+            {
+                "text": "Then the pattern starts to grow and the story changes fast.",
+                "voiceover": "Then the pattern starts to grow and the story changes fast.",
+                "dialogue": "Now it is getting serious.",
+                "captions": "Pattern grows",
+                "visual_1": "growing pattern graphic",
+                "visual_2": "fast motion streaks",
+                "mood": "explain",
+            },
+            {
+                "text": "That is where the twist makes everything click together.",
+                "voiceover": "That is where the twist makes everything click together.",
+                "dialogue": "That changes everything.",
+                "captions": "The twist",
+                "visual_1": "light bulb moment",
+                "visual_2": "story twist reveal",
+                "mood": "turn",
+            },
+            {
+                "text": "The final result is simple, sharp, and memorable.",
+                "voiceover": "The final result is simple, sharp, and memorable.",
+                "dialogue": "Now it makes sense.",
+                "captions": "Simple payoff",
+                "visual_1": "clear summary graphic",
+                "visual_2": "satisfied reaction",
+                "mood": "reveal",
+            },
+            {
+                "text": "That is the reason people keep watching until the end.",
+                "voiceover": "That is the reason people keep watching until the end.",
+                "dialogue": "And that is the point.",
+                "captions": "Keep watching",
+                "visual_1": "watching till end",
+                "visual_2": "final punch line",
+                "mood": "ending",
+            },
+        ]
+        return self._sanitize(outline)
 
     def generate_script(self, topic, lang="pt-BR"):
+        """Generates a structured JSON script with rich Shorts cues."""
         cache_key = _cache_key(topic, lang)
         cache_path = _cache_path(SCRIPT_CACHE_DIR, cache_key)
         cached = _load_json_file(cache_path)
@@ -650,6 +676,9 @@ Current draft:
             cached_content = cached.get("content_score")
             if cached_content is None:
                 cached_content = self._score_content(cached["script"])
+            elif isinstance(cached_content, dict):
+                from types import SimpleNamespace
+                cached_content = SimpleNamespace(**cached_content)
             if cached_quality.get("status") == "passed" and cached_content.total >= OPTIMIZER_SCORE_THRESHOLD:
                 print(f"♻️ Reusing cached script for {lang}: {topic}")
                 return cached["script"]
@@ -659,7 +688,32 @@ Current draft:
 
         lang_instruction = "Strictly in PORTUGUESE (Brasil)" if lang == "pt-BR" else "Strictly in ENGLISH"
         print(f"📝 Writing script in {lang} for: {topic}...")
-        prompt = self._script_prompt(topic, lang_instruction)
+        base_prompt = f"""
+You are the lead Shorts director, scriptwriter, sound designer, and editor.
+Topic: {topic}
+
+Write a video package that can compete with top Shorts in the same niche.
+
+Rules:
+- Write strictly in {lang_instruction}.
+- Produce 6 to 8 scenes only.
+- Make the first scene an immediate hook.
+- Every scene must include all of these fields:
+  id, mood, pace, text, voiceover, dialogue, captions, visual_1, visual_2, sound, edit, camera, beat, action.
+- The story must feel like a mini-episode with setup, escalation, reveal, and payoff.
+- voiceover should be natural and spoken aloud.
+- dialogue should feel human and punchy.
+- captions must be short and catchy.
+- sound, edit, and camera must be specific.
+- visual_1 and visual_2 must be literal stock-search terms in English.
+- No robotic narration, filler, or static stickman-style scenes.
+- Return ONLY strict JSON as an array of scene objects.
+
+Suggested energy arc:
+Hook -> Setup -> Escalation -> Turn -> Reveal -> Payoff -> Ending
+""".strip()
+
+        prompt = base_prompt
         best_script = None
         best_quality = None
         best_content = None
@@ -667,8 +721,9 @@ Current draft:
         for attempt in range(4):
             try:
                 response = _generate(prompt)
-                parsed = self._extract_json(response.text or "")
-                script_data = self._sanitize(parsed, topic=topic, lang=lang)
+                clean_text = (response.text or "").replace("```json", "").replace("```", "").strip()
+                script_data = json.loads(clean_text)
+                script_data = self._sanitize(script_data)
                 if not script_data or not self._is_valid_script(script_data):
                     print(f"   ⚠️ Script had no usable scenes (attempt {attempt + 1}/4).")
                     continue
@@ -680,34 +735,66 @@ Current draft:
                 best_content = content_score
 
                 if quality.get("status") == "passed" and content_score.total >= OPTIMIZER_SCORE_THRESHOLD:
-                    _save_json_file(cache_path, {"script": script_data, "quality": quality, "content_score": content_score.__dict__})
-                    print(f"✅ Script passed quality gate ({self._quality_summary(quality)}; {self._optimizer_summary(content_score)}).")
-                    record_topic_event(topic, stage="script", script_quality=quality, content_score=content_score)
+                    _save_json_file(
+                        cache_path,
+                        {"script": script_data, "quality": quality, "content_score": content_score.__dict__},
+                    )
+                    print(
+                        f"✅ Script passed quality gate ({self._quality_summary(quality)}; {self._optimizer_summary(content_score)})."
+                    )
+                    record_topic_event(
+                        topic,
+                        stage="script",
+                        script_quality=quality,
+                        content_score=content_score,
+                    )
                     return script_data
 
                 print(
                     f"   ⚠️ Quality gate blocked script (attempt {attempt + 1}/4; {self._quality_summary(quality)}; {self._optimizer_summary(content_score)})."
                 )
                 prompt = self._revision_prompt(topic, lang_instruction, script_data, quality)
+
             except Exception as e:
                 print(f"   ⚠️ Invalid script response (attempt {attempt + 1}/4): {e}")
 
         if best_script and best_quality and best_content:
             print("   ⚠️ Falling back to best available draft after quality retries.")
-            _save_json_file(cache_path, {"script": best_script, "quality": best_quality, "content_score": best_content.__dict__})
-            record_topic_event(topic, stage="script", script_quality=best_quality, content_score=best_content)
+            _save_json_file(
+                cache_path,
+                {"script": best_script, "quality": best_quality, "content_score": best_content.__dict__},
+            )
+            record_topic_event(
+                topic,
+                stage="script",
+                script_quality=best_quality,
+                content_score=best_content,
+            )
             return best_script
 
         print("   ⚠️ Falling back to evergreen script template.")
         fallback_script = self._fallback_script(topic=topic, lang=lang)
         fallback_quality = self._score_script(fallback_script)
         fallback_content = self._score_content(fallback_script)
-        _save_json_file(cache_path, {"script": fallback_script, "quality": fallback_quality, "content_score": fallback_content.__dict__})
-        record_topic_event(topic, stage="script", script_quality=fallback_quality, content_score=fallback_content)
+        _save_json_file(
+            cache_path,
+            {"script": fallback_script, "quality": fallback_quality, "content_score": fallback_content.__dict__},
+        )
+        record_topic_event(
+            topic,
+            stage="script",
+            script_quality=fallback_quality,
+            content_score=fallback_content,
+        )
         return fallback_script
 
     def generate_metadata(self, topic, script_data):
-        narration = " ".join(scene.get("text", "") for scene in script_data if isinstance(scene, dict) and scene.get("text"))
+        """Writes the YouTube title, description and tags for a finished short."""
+        narration = " ".join(
+            scene.get("voiceover") or scene.get("text")
+            for scene in script_data
+            if isinstance(scene, dict) and (scene.get("voiceover") or scene.get("text"))
+        )
         cache_key = _metadata_cache_key(topic, narration)
         cache_path = _cache_path(METADATA_CACHE_DIR, cache_key)
 
@@ -717,7 +804,9 @@ Current draft:
             if cached_quality.get("status") == "passed":
                 print(f"♻️ Reusing cached metadata for: {topic}")
                 return cached
-            print(f"   ⚠️ Cached metadata blocked by quality gate ({self._metadata_summary(cached_quality)}). Regenerating.")
+            print(
+                f"   ⚠️ Cached metadata blocked by quality gate ({self._metadata_summary(cached_quality)}). Regenerating."
+            )
 
         prompt = f"""
 Write YouTube Shorts metadata for this video.
@@ -726,15 +815,20 @@ Topic: {topic}
 Narration: {narration}
 
 Rules:
-- "title": under 80 characters, curiosity-driven, no spam punctuation.
-- "description": 2-3 clear sentences, then a blank line, then "#Shorts".
-- "tags": 8-12 lowercase search keywords.
+- title: under 80 characters, curiosity-driven, no spam punctuation.
+- description: 2-3 clear sentences, then a blank line, then "#Shorts".
+- tags: 8-12 lowercase search keywords.
 
 Return ONLY strict JSON:
 {{"title": "...", "description": "...", "tags": ["...", "..."]}}
 """.strip()
 
-        fallback = {"title": topic[:80], "description": f"{topic}\n\n#Shorts", "tags": []}
+        fallback = {
+            "title": topic[:80],
+            "description": f"{topic}\n\n#Shorts",
+            "tags": [],
+        }
+
         best_metadata = None
         best_quality = None
         prompt_in = prompt
@@ -742,7 +836,8 @@ Return ONLY strict JSON:
         for attempt in range(4):
             try:
                 response = _generate(prompt_in)
-                metadata = self._extract_json(response.text or "")
+                clean_text = (response.text or "").replace("```json", "").replace("```", "").strip()
+                metadata = json.loads(clean_text)
             except Exception as e:
                 print(f"   ⚠️ Metadata generation failed (attempt {attempt + 1}/4): {e}")
                 continue
@@ -769,22 +864,60 @@ Return ONLY strict JSON:
             best_quality = quality
 
             if quality.get("status") == "passed":
-                _save_json_file(cache_path, {"title": result["title"], "description": result["description"], "tags": result["tags"], "quality": quality})
+                _save_json_file(
+                    cache_path,
+                    {
+                        "title": result["title"],
+                        "description": result["description"],
+                        "tags": result["tags"],
+                        "quality": quality,
+                    },
+                )
                 print(f"✅ Metadata passed quality gate ({self._metadata_summary(quality)}).")
-                record_topic_event(topic, stage="metadata", metadata_quality=quality)
+                record_topic_event(
+                    topic,
+                    stage="metadata",
+                    metadata_quality=quality,
+                )
                 return result
 
-            print(f"   ⚠️ Metadata blocked by quality gate (attempt {attempt + 1}/4; {self._metadata_summary(quality)}).")
+            print(
+                f"   ⚠️ Metadata blocked by quality gate (attempt {attempt + 1}/4; {self._metadata_summary(quality)})."
+            )
             prompt_in = self._metadata_revision_prompt(topic, narration, result, quality)
 
         if best_metadata and best_quality:
             print("   ⚠️ Falling back to best available metadata draft after quality retries.")
-            _save_json_file(cache_path, {"title": best_metadata["title"], "description": best_metadata["description"], "tags": best_metadata["tags"], "quality": best_quality})
-            record_topic_event(topic, stage="metadata", metadata_quality=best_quality)
+            _save_json_file(
+                cache_path,
+                {
+                    "title": best_metadata["title"],
+                    "description": best_metadata["description"],
+                    "tags": best_metadata["tags"],
+                    "quality": best_quality,
+                },
+            )
+            record_topic_event(
+                topic,
+                stage="metadata",
+                metadata_quality=best_quality,
+            )
             return best_metadata
 
         print("   ⚠️ Metadata generation failed repeatedly. Using fallback metadata.")
         fallback_quality = self._score_metadata(fallback)
-        _save_json_file(cache_path, {"title": fallback["title"], "description": fallback["description"], "tags": fallback["tags"], "quality": fallback_quality})
-        record_topic_event(topic, stage="metadata", metadata_quality=fallback_quality)
+        _save_json_file(
+            cache_path,
+            {
+                "title": fallback["title"],
+                "description": fallback["description"],
+                "tags": fallback["tags"],
+                "quality": fallback_quality,
+            },
+        )
+        record_topic_event(
+            topic,
+            stage="metadata",
+            metadata_quality=fallback_quality,
+        )
         return fallback
