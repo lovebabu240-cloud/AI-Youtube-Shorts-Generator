@@ -42,6 +42,10 @@ jobs:
   generate:
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    env:
+      AUTOMATION_PUBLISH_WINDOW_START: ${{ vars.AUTOMATION_PUBLISH_WINDOW_START || '' }}
+      AUTOMATION_PUBLISH_WINDOW_END: ${{ vars.AUTOMATION_PUBLISH_WINDOW_END || '' }}
+      AUTOMATION_FORCE_RUN: ${{ vars.AUTOMATION_FORCE_RUN || '' }}
 
     steps:
       - name: Validate workflow mode
@@ -147,7 +151,7 @@ jobs:
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
-        run: python daily_pipeline.py --self-check
+        run: python smart_pipeline_entrypoint.py --self-check
 
       - name: Generate videos
         if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.upload_only != 'true' }}
@@ -169,9 +173,9 @@ jobs:
           INPUT_UPLOAD_ONLY: ${{ github.event.inputs.upload_only || 'false' }}
         run: |
           if [ "$INPUT_GENERATE_ONLY" = "true" ]; then
-            python daily_pipeline.py --count "$INPUT_COUNT" --lang "$INPUT_LANG" --generate-only
+            python smart_pipeline_entrypoint.py --count "$INPUT_COUNT" --lang "$INPUT_LANG" --generate-only
           else
-            python daily_pipeline.py --count "$INPUT_COUNT" --lang "$INPUT_LANG"
+            python smart_pipeline_entrypoint.py --count "$INPUT_COUNT" --lang "$INPUT_LANG"
           fi
 
       - name: Upload pending videos only
@@ -182,7 +186,7 @@ jobs:
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
           AUTOMATION_TIMEZONE: ${{ vars.AUTOMATION_TIMEZONE || 'Asia/Kolkata' }}
           AUTOMATION_CYCLE_MODE: ${{ vars.AUTOMATION_CYCLE_MODE || 'daily' }}
-        run: python daily_pipeline.py --upload-only
+        run: python smart_pipeline_entrypoint.py --upload-only
 
       - name: Stage pending videos for the next run
         id: stage_pending
