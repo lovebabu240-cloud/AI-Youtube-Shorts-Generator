@@ -12,6 +12,8 @@ class RuntimePatchTests(unittest.TestCase):
         self.assertTrue(any("por que" in scene["text"].lower() for scene in scenes))
         self.assertTrue(any("espera" in scene["dialogue"].lower() for scene in scenes))
         self.assertTrue(all(scene["visual_1"] and scene["visual_2"] for scene in scenes))
+        self.assertTrue(all("why does" not in scene["text"].lower() for scene in scenes))
+        self.assertTrue(all("the first clue" not in scene["text"].lower() for scene in scenes))
 
     def test_metadata_fallback_gets_tags_when_model_fails(self):
         brain = ContentBrain()
