@@ -230,3 +230,16 @@ jobs:
           path: |
             .pending-artifacts/*.mp4
             .pending-artifacts/*.quality.json
+          if-no-files-found: ignore
+
+      - name: Upload run health artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: run-health-${{ github.run_id }}
+          path: |
+            assets/final/automation_health.json
+            assets/final/automation_run_report.json
+            assets/final/upload_uncertain.json
+            assets/final/upload_history.json
+          if-no-files-found: ignore
