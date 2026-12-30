@@ -1,16 +1,28 @@
-"""Runtime patches that improve fallback Shorts quality without changing app entrypoints.
+"""Runtime patches that improve Shorts quality without changing app entrypoints.
 
 Python automatically imports `sitecustomize` when it is present on the import path.
-This lets us correct a couple of high-impact fallback behaviors centrally:
+This lets us correct a few high-impact behaviors centrally:
 
 - Portuguese fallback scripts are actually written in Portuguese.
 - Fallback metadata gets non-empty tags and a valid #Shorts description.
+- Script-generation prompts are tightened so the model is pushed toward a mini-story
+  with conflict, dialogue, payoff, and scene-to-scene progression instead of generic
+  explainer narration.
+- Weak, repetitive story beats are scored more harshly before rendering.
 """
 
 from __future__ import annotations
 
-import os
 from typing import Any, Dict, List
+
+
+_GENERIC_STORY_PHRASES = (
+    "the first clue is smaller",
+    "the final result is simple",
+    "that is the reason people keep watching",
+    "then the pattern starts to grow",
+    "that is where the twist makes everything click together",
+)
 
 
 def _normalize_topic_tokens(topic: str) -> List[str]:
@@ -40,41 +52,64 @@ def _script_narration(script_data: Any) -> str:
     return " ".join(parts)
 
 
+def _strengthen_script_prompt(prompt: str) -> str:
+    text = str(prompt or "")
+    if "Write a video package that can compete with top Shorts" not in text and "Fix the previous draft" not in text:
+        return text
+
+    extra_rules = """
+
+Additional hard requirements:
+- Open with tension, stakes, curiosity, or a surprising claim within the first scene.
+- Build a human mini-story with a clear want, obstacle, turn, and payoff.
+- Every scene must add NEW information or a NEW emotion.
+- Prefer dialogue and action over explanation. Use narration only to bridge beats.
+- Avoid generic lines such as "the first clue is smaller" or "the final result is simple".
+- Captions must be short, punchy, and scene-specific.
+- visual_1 and visual_2 must feel distinct for every scene.
+- Keep the energy arc obvious: hook -> setup -> escalation -> turn -> reveal -> payoff -> ending.
+- The final scene must resolve the tension with a memorable line, not a bland summary.
+- If the language is Portuguese, write naturally in Brazilian Portuguese.
+""".rstrip()
+
+    return text + extra_rules
+
+
 def _build_pt_br_fallback(topic: str) -> List[Dict[str, Any]]:
     topic_text = str(topic or "o tema").strip() or "o tema"
     topic_lower = topic_text.lower()
 
-    outline = [
+    return [
         {
-            "text": f"Por que {topic_lower} parece impossível no começo?",
-            "voiceover": f"Por que {topic_lower} parece impossível no começo?",
-            "dialogue": "Espera... o quê?",
-            "captions": "Gancho inesperado",
+            "text": f"Ninguém espera isso sobre {topic_lower} no começo.",
+            "voiceover": f"Ninguém espera isso sobre {topic_lower} no começo.",
+            "dialogue": "Espera... isso é real?",
+            "captions": "Gancho forte",
             "visual_1": "surprised face close up",
             "visual_2": "dramatic reveal close up",
             "mood": "hook",
         },
         {
-            "text": "O primeiro detalhe é menor do que quase todo mundo percebe.",
-            "voiceover": "O primeiro detalhe é menor do que quase todo mundo percebe.",
-            "dialogue": "Esse detalhe muda tudo.",
-            "captions": "Pequena pista",
+            "text": "Mas existe um detalhe escondido que muda tudo bem antes da virada.",
+            "voiceover": "Mas existe um detalhe escondido que muda tudo bem antes da virada.",
+            "dialogue": "Olha bem esse detalhe.",
+            "captions": "Detalhe escondido",
             "visual_1": "small detail macro",
             "visual_2": "person inspecting object",
             "mood": "context",
         },
         {
-            "text": "Depois disso, o padrão cresce e a história acelera de verdade.",
-            "voiceover": "Depois disso, o padrão cresce e a história acelera de verdade.",
+            "text": "Quando a pista aparece, a situação começa a apertar de verdade.",
+            "voiceover": "Quando a pista aparece, a situação começa a apertar de verdade.",
             "dialogue": "Agora ficou sério.",
-            "captions": "O padrão cresce",
-            "visual_1": "growing pattern graphic",
+            "captions": "A tensão sobe",
+            "visual_1": "growing tension graphic",
             "visual_2": "fast motion streaks",
             "mood": "explain",
         },
         {
-            "text": "A virada faz tudo encaixar de um jeito quase imediato.",
-            "voiceover": "A virada faz tudo encaixar de um jeito quase imediato.",
+            "text": "A virada encaixa tudo de um jeito que ninguém vê chegando.",
+            "voiceover": "A virada encaixa tudo de um jeito que ninguém vê chegando.",
             "dialogue": "Isso muda tudo.",
             "captions": "A virada",
             "visual_1": "light bulb moment",
@@ -82,17 +117,17 @@ def _build_pt_br_fallback(topic: str) -> List[Dict[str, Any]]:
             "mood": "turn",
         },
         {
-            "text": "No final, o resultado fica simples, forte e memorável.",
-            "voiceover": "No final, o resultado fica simples, forte e memorável.",
+            "text": "De repente, o resultado fica claro e muito mais forte do que parecia.",
+            "voiceover": "De repente, o resultado fica claro e muito mais forte do que parecia.",
             "dialogue": "Agora faz sentido.",
-            "captions": "Fechamento forte",
+            "captions": "O resultado",
             "visual_1": "clear summary graphic",
             "visual_2": "satisfied reaction",
             "mood": "reveal",
         },
         {
-            "text": "É por isso que tanta gente assiste até o fim.",
-            "voiceover": "É por isso que tanta gente assiste até o fim.",
+            "text": "É por isso que esse assunto prende até o último segundo.",
+            "voiceover": "É por isso que esse assunto prende até o último segundo.",
             "dialogue": "E esse é o ponto.",
             "captions": "Vale até o fim",
             "visual_1": "watching till end",
@@ -100,7 +135,68 @@ def _build_pt_br_fallback(topic: str) -> List[Dict[str, Any]]:
             "mood": "ending",
         },
     ]
-    return outline
+
+
+def _build_en_fallback_outline(topic: str) -> List[Dict[str, Any]]:
+    topic_text = str(topic or "the topic").strip() or "the topic"
+    topic_lower = topic_text.lower()
+
+    return [
+        {
+            "text": f"Nobody expects this about {topic_lower} at the start.",
+            "voiceover": f"Nobody expects this about {topic_lower} at the start.",
+            "dialogue": "Wait... is that for real?",
+            "captions": "Strong hook",
+            "visual_1": "surprised face close up",
+            "visual_2": "dramatic reveal close up",
+            "mood": "hook",
+        },
+        {
+            "text": "But one hidden detail changes everything before the turn hits.",
+            "voiceover": "But one hidden detail changes everything before the turn hits.",
+            "dialogue": "Look at that detail.",
+            "captions": "Hidden detail",
+            "visual_1": "small detail macro",
+            "visual_2": "person inspecting object",
+            "mood": "context",
+        },
+        {
+            "text": "When the clue lands, the pressure builds fast.",
+            "voiceover": "When the clue lands, the pressure builds fast.",
+            "dialogue": "Now it is getting serious.",
+            "captions": "Pressure builds",
+            "visual_1": "growing tension graphic",
+            "visual_2": "fast motion streaks",
+            "mood": "explain",
+        },
+        {
+            "text": "The twist makes the whole thing click in one sharp moment.",
+            "voiceover": "The twist makes the whole thing click in one sharp moment.",
+            "dialogue": "That changes everything.",
+            "captions": "The twist",
+            "visual_1": "light bulb moment",
+            "visual_2": "story twist reveal",
+            "mood": "turn",
+        },
+        {
+            "text": "Suddenly the outcome feels much bigger than the setup suggested.",
+            "voiceover": "Suddenly the outcome feels much bigger than the setup suggested.",
+            "dialogue": "Now it makes sense.",
+            "captions": "The outcome",
+            "visual_1": "clear summary graphic",
+            "visual_2": "satisfied reaction",
+            "mood": "reveal",
+        },
+        {
+            "text": "That is why the story holds attention until the final second.",
+            "voiceover": "That is why the story holds attention until the final second.",
+            "dialogue": "And that is the point.",
+            "captions": "Watch to the end",
+            "visual_1": "watching till end",
+            "visual_2": "final punch line",
+            "mood": "ending",
+        },
+    ]
 
 
 def _patch_brain_runtime() -> None:
@@ -113,14 +209,50 @@ def _patch_brain_runtime() -> None:
     if content_brain is None:
         return
 
-    if getattr(content_brain._fallback_script, "__name__", "") != "_fallback_script":
+    if getattr(brain_mod._generate, "__name__", "") != "_patched_generate":
+        original_generate = brain_mod._generate
+
+        def patched_generate(prompt, retries=4):
+            return original_generate(_strengthen_script_prompt(prompt), retries=retries)
+
+        patched_generate.__name__ = "_patched_generate"
+        brain_mod._generate = patched_generate  # type: ignore[assignment]
+
+    if getattr(content_brain._derive_dialogue, "__name__", "") != "_patched_derive_dialogue":
+        def patched_derive_dialogue(text: str, mood: str):
+            clean_text = content_brain._compact_text(text)
+            clean_mood = content_brain._compact_text(mood).lower()
+            if not clean_text:
+                return ""
+            if clean_mood == "hook":
+                return "Wait—are you serious?"
+            if clean_mood == "context":
+                return "Look closely at this."
+            if clean_mood == "explain":
+                return "That is the missing piece."
+            if clean_mood == "turn":
+                return "Hold on, that changes everything."
+            if clean_mood == "reveal":
+                return "No way, that is the twist."
+            if clean_mood == "ending":
+                return "That is why it sticks."
+            words = clean_text.split()
+            if len(words) <= 6:
+                return clean_text
+            return " ".join(words[:10]).rstrip(".") + "..."
+
+        patched_derive_dialogue.__name__ = "_patched_derive_dialogue"
+        content_brain._derive_dialogue = staticmethod(patched_derive_dialogue)  # type: ignore[assignment]
+
+    if getattr(content_brain._fallback_script, "__name__", "") != "_patched_fallback_script":
         original_fallback = content_brain._fallback_script
 
         def patched_fallback(self, topic: str, lang: str):
             if str(lang).strip() == "pt-BR":
                 return self._sanitize(_build_pt_br_fallback(topic))
-            return original_fallback(self, topic, lang)
+            return self._sanitize(_build_en_fallback_outline(topic))
 
+        patched_fallback.__name__ = "_patched_fallback_script"
         content_brain._fallback_script = patched_fallback  # type: ignore[assignment]
 
     if getattr(content_brain.generate_metadata, "__name__", "") != "_patched_generate_metadata":
@@ -166,6 +298,51 @@ def _patch_brain_runtime() -> None:
 
         patched_generate_metadata.__name__ = "_patched_generate_metadata"
         content_brain.generate_metadata = patched_generate_metadata  # type: ignore[assignment]
+
+    try:
+        from modules.content_quality import ContentQualityScorer
+    except Exception:
+        ContentQualityScorer = None
+
+    if ContentQualityScorer is not None and getattr(ContentQualityScorer.score_script, "__name__", "") != "_patched_score_script":
+        original_score_script = ContentQualityScorer.score_script
+
+        def patched_score_script(scenes):
+            result = original_score_script(scenes)
+            if not isinstance(result, dict) or not isinstance(scenes, list) or not scenes:
+                return result
+
+            score = int(result.get("score", 0))
+            issues = list(result.get("issues") or [])
+            text_blob = " ".join(
+                str(scene.get("text") or scene.get("voiceover") or scene.get("dialogue") or "").lower()
+                for scene in scenes
+                if isinstance(scene, dict)
+            )
+
+            if any(phrase in text_blob for phrase in _GENERIC_STORY_PHRASES):
+                score -= 8
+                issues.append("generic_story_beats")
+
+            dialogue_count = sum(1 for scene in scenes if isinstance(scene, dict) and str(scene.get("dialogue", "")).strip())
+            if dialogue_count / max(1, len(scenes)) < 0.5:
+                score -= 6
+                issues.append("too_little_dialogue")
+
+            if scenes and not str(scenes[0].get("text", "")).strip().endswith("?"):
+                score -= 3
+                issues.append("weak_hook_question")
+
+            score = max(0, min(100, score))
+            result = {
+                "score": score,
+                "status": "passed" if score >= 70 else "blocked",
+                "issues": issues,
+            }
+            return result
+
+        patched_score_script.__name__ = "_patched_score_script"
+        ContentQualityScorer.score_script = staticmethod(patched_score_script)  # type: ignore[assignment]
 
 
 _patch_brain_runtime()
