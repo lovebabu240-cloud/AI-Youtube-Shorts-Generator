@@ -11,6 +11,11 @@ class AudioEngine:
         self.voice = voice
         self.output_dir = os.path.join(os.getcwd(), "assets", "audio_clips")
         os.makedirs(self.output_dir, exist_ok=True)
+        self._pace_rates = {
+            "fast": "+8%",
+            "medium": "+3%",
+            "slow": "-3%",
+        }
 
     @staticmethod
     def _estimate_duration(text: str) -> float:
@@ -20,18 +25,22 @@ class AudioEngine:
     @staticmethod
     def _compose_spoken_text(scene: dict) -> str:
         parts = []
+        voiceover = str(scene.get("voiceover", "")).strip()
         text = str(scene.get("text", "")).strip()
         dialogue = str(scene.get("dialogue", "")).strip()
-        caption = str(scene.get("captions", "")).strip()
 
-        if text:
-            parts.append(text)
-        if dialogue and dialogue not in text:
+        main_line = voiceover or text
+        if main_line:
+            parts.append(main_line)
+
+        if dialogue and dialogue not in main_line:
             parts.append(dialogue)
-        elif caption and caption not in text and caption not in dialogue:
-            parts.append(caption)
 
         return " . ".join(part for part in parts if part).strip()
+
+    def _pace_rate(self, scene: dict) -> str:
+        pace = str(scene.get("pace", "medium")).strip().lower()
+        return self._pace_rates.get(pace, "+3%")
 
     def _generate_silent_audio(self, text: str, output_filename: str):
         output_path = os.path.join(self.output_dir, output_filename)
@@ -55,7 +64,7 @@ class AudioEngine:
             print(f"      ❌ Silent fallback audio failed: {e}")
             raise
 
-    async def generate_audio(self, text, output_filename, retries=3):
+    async def generate_audio(self, text, output_filename, rate=None, retries=3):
         output_path = os.path.join(self.output_dir, output_filename)
         temp_output_path = f"{output_path}.part"
 
@@ -76,9 +85,11 @@ class AudioEngine:
             except OSError:
                 pass
 
+        chosen_rate = rate or "+3%"
+
         for attempt in range(retries):
             try:
-                communicate = edge_tts.Communicate(text, self.voice, rate="+3%")
+                communicate = edge_tts.Communicate(text, self.voice, rate=chosen_rate)
                 try:
                     timeout_seconds = float(os.getenv("TTS_REQUEST_TIMEOUT_SECONDS", "90"))
                     if timeout_seconds <= 0:
@@ -133,9 +144,10 @@ class AudioEngine:
                 f"{self.voice}\n{spoken_text}".encode("utf-8")
             ).hexdigest()[:12]
             filename = f"voice_{scene_id}_{audio_key}.mp3"
+            rate = self._pace_rate(scene)
 
             try:
-                file_path = await self.generate_audio(spoken_text, filename)
+                file_path = await self.generate_audio(spoken_text, filename, rate=rate)
                 duration = self.get_audio_duration(file_path)
                 if duration <= 0:
                     raise RuntimeError(f"Scene {scene_id} produced invalid audio after fallback")
