@@ -64,6 +64,68 @@ Additional hard requirements:
     return text + extra_rules
 
 
+def _build_pt_br_fallback(topic: str) -> List[Dict[str, Any]]:
+    topic_text = str(topic or "o tema").strip() or "o tema"
+    topic_lower = topic_text.lower()
+
+    return [
+        {
+            "text": f"Por que {topic_lower} parece errado logo no primeiro olhar?",
+            "voiceover": f"Por que {topic_lower} parece errado logo no primeiro olhar?",
+            "dialogue": "Espera... tem algo estranho aqui.",
+            "captions": "Gancho direto",
+            "visual_1": "surprised face close up",
+            "visual_2": "sharp tension close up",
+            "mood": "hook",
+        },
+        {
+            "text": "O detalhe que entrega tudo estava escondido no lugar mais óbvio.",
+            "voiceover": "O detalhe que entrega tudo estava escondido no lugar mais óbvio.",
+            "dialogue": "Olha bem ali.",
+            "captions": "Detalhe escondido",
+            "visual_1": "small detail macro",
+            "visual_2": "person inspecting object",
+            "mood": "context",
+        },
+        {
+            "text": "Quando a pista aparece, a conversa muda de tom na hora.",
+            "voiceover": "Quando a pista aparece, a conversa muda de tom na hora.",
+            "dialogue": "Agora ficou sério.",
+            "captions": "A tensão sobe",
+            "visual_1": "growing tension graphic",
+            "visual_2": "fast motion streaks",
+            "mood": "explain",
+        },
+        {
+            "text": "A virada muda completamente o que a gente achava que estava vendo.",
+            "voiceover": "A virada muda completamente o que a gente achava que estava vendo.",
+            "dialogue": "Isso muda tudo.",
+            "captions": "A virada",
+            "visual_1": "light bulb moment",
+            "visual_2": "story twist reveal",
+            "mood": "turn",
+        },
+        {
+            "text": "A revelação final deixa o caminho mais claro e mais intenso ao mesmo tempo.",
+            "voiceover": "A revelação final deixa o caminho mais claro e mais intenso ao mesmo tempo.",
+            "dialogue": "Agora entendi.",
+            "captions": "A revelação",
+            "visual_1": "clear summary graphic",
+            "visual_2": "satisfied reaction",
+            "mood": "reveal",
+        },
+        {
+            "text": "É por isso que o último segundo é o que mais gruda na memória.",
+            "voiceover": "É por isso que o último segundo é o que mais gruda na memória.",
+            "dialogue": "E esse é o impacto.",
+            "captions": "Fecha forte",
+            "visual_1": "watching till end",
+            "visual_2": "final punch line",
+            "mood": "ending",
+        },
+    ]
+
+
 def _patch_brain_runtime() -> None:
     try:
         import modules.brain as brain_mod
@@ -82,6 +144,17 @@ def _patch_brain_runtime() -> None:
 
         patched_generate.__name__ = "_patched_generate"
         brain_mod._generate = patched_generate  # type: ignore[assignment]
+
+    if getattr(content_brain._fallback_script, "__name__", "") != "_patched_fallback_script":
+        original_fallback = content_brain._fallback_script
+
+        def patched_fallback(self, topic: str, lang: str):
+            if str(lang).strip() == "pt-BR":
+                return self._sanitize(_build_pt_br_fallback(topic))
+            return original_fallback(self, topic, lang)
+
+        patched_fallback.__name__ = "_patched_fallback_script"
+        content_brain._fallback_script = patched_fallback  # type: ignore[assignment]
 
     if getattr(content_brain._derive_dialogue, "__name__", "") != "_patched_derive_dialogue":
         def patched_derive_dialogue(text: str, mood: str):
