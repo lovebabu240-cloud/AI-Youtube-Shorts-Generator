@@ -7,6 +7,9 @@ class ContentQualityScorer:
 
     MIN_SCENES = 6
     MIN_TEXT_LENGTH = 20
+    MIN_CAPTION_LENGTH = 2
+    MAX_CAPTION_LENGTH = 72
+
     _HOOK_TRIGGERS = (
         "why",
         "how",
@@ -43,6 +46,7 @@ class ContentQualityScorer:
         "shot",
         "video",
     )
+    _MOOD_SET = {"hook", "context", "explain", "turn", "reveal", "ending"}
 
     @staticmethod
     def _normalize_text(value: Any) -> str:
@@ -78,6 +82,13 @@ class ContentQualityScorer:
         return not normalized or cls._contains_any(normalized, cls._GENERIC_VISUAL_TOKENS)
 
     @staticmethod
+    def _has_rich_fields(scene: Dict[str, Any]) -> bool:
+        return all(
+            bool(str(scene.get(field, "")).strip())
+            for field in ("voiceover", "dialogue", "captions", "sound", "edit", "camera")
+        )
+
+    @staticmethod
     def score_script(scenes: Any) -> Dict[str, Any]:
         if not isinstance(scenes, list) or not scenes:
             return {"score": 0, "status": "blocked", "issues": ["missing_scenes"]}
@@ -92,6 +103,8 @@ class ContentQualityScorer:
         sound_count = 0
         caption_count = 0
         edit_count = 0
+        camera_count = 0
+        mood_count = 0
 
         if len(scenes) < ContentQualityScorer.MIN_SCENES:
             score -= 20
@@ -104,17 +117,20 @@ class ContentQualityScorer:
                 continue
 
             text = ContentQualityScorer._normalize_text(scene.get("text", ""))
+            voiceover = ContentQualityScorer._normalize_text(scene.get("voiceover", ""))
+            dialogue = ContentQualityScorer._normalize_text(scene.get("dialogue", ""))
             visual_1 = ContentQualityScorer._normalize_text(scene.get("visual_1", ""))
             visual_2 = ContentQualityScorer._normalize_text(scene.get("visual_2", ""))
-            dialogue = ContentQualityScorer._normalize_text(scene.get("dialogue", ""))
             sound = ContentQualityScorer._normalize_text(scene.get("sound", ""))
             captions = ContentQualityScorer._normalize_text(scene.get("captions", ""))
             edit = ContentQualityScorer._normalize_text(scene.get("edit", ""))
             camera = ContentQualityScorer._normalize_text(scene.get("camera", ""))
-            normalized_texts.append(text)
+            mood = ContentQualityScorer._normalize_text(scene.get("mood", ""))
+
+            normalized_texts.append(text or voiceover)
             normalized_visual_pairs.append(f"{visual_1}|{visual_2}")
 
-            if len(text) < ContentQualityScorer.MIN_TEXT_LENGTH:
+            if len(text or voiceover) < ContentQualityScorer.MIN_TEXT_LENGTH:
                 score -= 8
                 issues.append(f"weak_scene_{index}")
             else:
@@ -137,11 +153,19 @@ class ContentQualityScorer:
                 sound_count += 1
             if captions:
                 caption_count += 1
-            if edit or camera:
+            if edit:
                 edit_count += 1
+            if camera:
+                camera_count += 1
+            if mood in ContentQualityScorer._MOOD_SET:
+                mood_count += 1
 
-            if dialogue and sound and captions:
+            if ContentQualityScorer._has_rich_fields(scene):
                 rich_scene_count += 1
+
+            if captions and not (ContentQualityScorer.MIN_CAPTION_LENGTH <= len(captions) <= ContentQualityScorer.MAX_CAPTION_LENGTH):
+                score -= 2
+                issues.append(f"caption_length_{index}")
 
         unique_text_ratio = len(set(normalized_texts)) / len(normalized_texts)
         unique_visual_ratio = len(set(normalized_visual_pairs)) / len(normalized_visual_pairs)
@@ -178,22 +202,23 @@ class ContentQualityScorer:
             score -= 5
             issues.append("too_many_short_scenes")
 
+        scene_total = max(1, len(scenes))
         if len(scenes) >= 6 and unique_text_ratio >= 0.95 and unique_visual_ratio >= 0.95 and hook_strength >= 0.65:
             score += 2
-
-        richness_bonus = 0
-        scene_total = max(1, len(scenes))
         if dialogue_count / scene_total >= 0.6:
-            richness_bonus += 2
+            score += 2
         if sound_count / scene_total >= 0.6:
-            richness_bonus += 1
+            score += 1
         if caption_count / scene_total >= 0.6:
-            richness_bonus += 1
+            score += 1
         if edit_count / scene_total >= 0.6:
-            richness_bonus += 1
+            score += 1
+        if camera_count / scene_total >= 0.6:
+            score += 1
+        if mood_count / scene_total >= 0.8:
+            score += 1
         if rich_scene_count / scene_total >= 0.5:
-            richness_bonus += 2
-        score += richness_bonus
+            score += 2
 
         score = max(0, min(100, score))
         return {
