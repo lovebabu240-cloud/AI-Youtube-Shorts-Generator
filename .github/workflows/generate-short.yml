@@ -2,14 +2,14 @@ name: Generate Short
 
 on:
   schedule:
-    # Run hourly so the pipeline can react soon after a new quota cycle starts.
-    - cron: "0 * * * *"
+    # Run once per day so the pipeline matches the daily automation budget.
+    - cron: "0 18 * * *"
   workflow_dispatch:
     inputs:
       count:
         description: "Maximum videos to try this run"
         required: false
-        default: "3"
+        default: "1"
         type: string
       lang:
         description: "Language for generated videos"
@@ -164,7 +164,7 @@ jobs:
           AUTOMATION_TARGET_VIDEOS: ${{ vars.AUTOMATION_TARGET_VIDEOS || '1' }}
           AUTOMATION_MAX_VIDEOS: ${{ vars.AUTOMATION_MAX_VIDEOS || '3' }}
           AUTOMATION_MAX_GENERATION_ATTEMPTS: ${{ vars.AUTOMATION_MAX_GENERATION_ATTEMPTS || '3' }}
-          INPUT_COUNT: ${{ github.event.inputs.count || '3' }}
+          INPUT_COUNT: ${{ github.event.inputs.count || vars.AUTOMATION_TARGET_VIDEOS || '1' }}
           INPUT_LANG: ${{ github.event.inputs.lang || 'pt-BR' }}
         run: |
           python daily_pipeline.py --count "$INPUT_COUNT" --lang "$INPUT_LANG" --generate-only
