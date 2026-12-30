@@ -7,6 +7,8 @@ This lets us correct a few high-impact behaviors centrally:
 - Script-generation prompts are tightened so the model is pushed toward a mini-story
   with conflict, dialogue, payoff, and scene-to-scene progression instead of generic
   explainer narration.
+- The legacy pt-BR fallback is upgraded to natural Brazilian Portuguese so live
+  output stays consistent even when the source fallback is still stale.
 """
 
 from __future__ import annotations
@@ -58,7 +60,8 @@ Additional hard requirements:
 - visual_1 and visual_2 must feel distinct for every scene.
 - Keep the energy arc obvious: hook -> setup -> escalation -> turn -> reveal -> payoff -> ending.
 - The final scene must resolve the tension with a memorable line, not a bland summary.
-- If the language is Portuguese, write naturally in Brazilian Portuguese.
+- If the language is Portuguese, write naturally in Brazilian Portuguese and do not leave English
+  fallback phrases in the story beats, captions, or dialogue.
 """.rstrip()
 
     return text + extra_rules
@@ -70,35 +73,35 @@ def _build_pt_br_fallback(topic: str) -> List[Dict[str, Any]]:
 
     return [
         {
-            "text": f"Por que {topic_lower} parece tão impossível logo de cara?",
-            "voiceover": f"Por que {topic_lower} parece tão impossível logo de cara?",
-            "dialogue": "Espera... isso está estranho.",
-            "captions": "Gancho direto",
+            "text": f"Por que {topic_lower} parece simples... até você olhar de perto?",
+            "voiceover": f"Por que {topic_lower} parece simples... até você olhar de perto?",
+            "dialogue": "Espera aí, tem algo estranho nisso.",
+            "captions": "Gancho forte",
             "visual_1": "surprised face close up",
             "visual_2": "sharp tension close up",
             "mood": "hook",
         },
         {
-            "text": "O detalhe que entrega tudo estava escondido no lugar mais óbvio.",
-            "voiceover": "O detalhe que entrega tudo estava escondido no lugar mais óbvio.",
-            "dialogue": "Olha bem ali.",
-            "captions": "Detalhe escondido",
+            "text": "A primeira pista passa despercebida porque está no lugar mais óbvio.",
+            "voiceover": "A primeira pista passa despercebida porque está no lugar mais óbvio.",
+            "dialogue": "Olha bem esse detalhe.",
+            "captions": "Pista escondida",
             "visual_1": "small detail macro",
             "visual_2": "person inspecting object",
             "mood": "context",
         },
         {
-            "text": "Quando a pista aparece, a conversa muda de tom na hora.",
-            "voiceover": "Quando a pista aparece, a conversa muda de tom na hora.",
+            "text": "Quando a ideia encaixa, a história ganha ritmo na hora.",
+            "voiceover": "Quando a ideia encaixa, a história ganha ritmo na hora.",
             "dialogue": "Agora ficou sério.",
-            "captions": "A tensão sobe",
+            "captions": "O ritmo sobe",
             "visual_1": "growing tension graphic",
             "visual_2": "fast motion streaks",
             "mood": "explain",
         },
         {
-            "text": "A virada muda completamente o que a gente achava que estava vendo.",
-            "voiceover": "A virada muda completamente o que a gente achava que estava vendo.",
+            "text": "A virada muda tudo o que parecia óbvio segundos antes.",
+            "voiceover": "A virada muda tudo o que parecia óbvio segundos antes.",
             "dialogue": "Isso muda tudo.",
             "captions": "A virada",
             "visual_1": "light bulb moment",
@@ -106,18 +109,18 @@ def _build_pt_br_fallback(topic: str) -> List[Dict[str, Any]]:
             "mood": "turn",
         },
         {
-            "text": "A revelação final deixa o caminho mais claro e mais intenso ao mesmo tempo.",
-            "voiceover": "A revelação final deixa o caminho mais claro e mais intenso ao mesmo tempo.",
-            "dialogue": "Agora entendi.",
+            "text": "A revelação final deixa a resposta clara e difícil de esquecer.",
+            "voiceover": "A revelação final deixa a resposta clara e difícil de esquecer.",
+            "dialogue": "Agora entendi de verdade.",
             "captions": "A revelação",
             "visual_1": "clear summary graphic",
             "visual_2": "satisfied reaction",
             "mood": "reveal",
         },
         {
-            "text": "É por isso que o último segundo é o que mais gruda na memória.",
-            "voiceover": "É por isso que o último segundo é o que mais gruda na memória.",
-            "dialogue": "E esse é o impacto.",
+            "text": "É esse fechamento que faz a ideia grudar na cabeça.",
+            "voiceover": "É esse fechamento que faz a ideia grudar na cabeça.",
+            "dialogue": "E é por isso que funciona.",
             "captions": "Fecha forte",
             "visual_1": "watching till end",
             "visual_2": "final punch line",
