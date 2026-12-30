@@ -70,9 +70,9 @@ def _build_pt_br_fallback(topic: str) -> List[Dict[str, Any]]:
 
     return [
         {
-            "text": f"Por que {topic_lower} parece errado logo no primeiro olhar?",
-            "voiceover": f"Por que {topic_lower} parece errado logo no primeiro olhar?",
-            "dialogue": "Espera... tem algo estranho aqui.",
+            "text": f"Por que {topic_lower} parece tão impossível logo de cara?",
+            "voiceover": f"Por que {topic_lower} parece tão impossível logo de cara?",
+            "dialogue": "Espera... isso está estranho.",
             "captions": "Gancho direto",
             "visual_1": "surprised face close up",
             "visual_2": "sharp tension close up",
