@@ -2,7 +2,8 @@ import os
 import random
 import hashlib
 import time
-from typing import Optional, Tuple
+import re
+from typing import Iterable, List, Optional
 
 import ffmpeg
 import requests
@@ -23,7 +24,6 @@ class AssetManager:
         self.base_url = "https://api.pexels.com/videos/search"
         self.headers = {"Authorization": self.api_key} if self.api_key else {}
 
-        # Ensure download directory exists
         self.assets_dir = os.path.join(os.getcwd(), "assets", "video_clips")
         os.makedirs(self.assets_dir, exist_ok=True)
         self.placeholder_path = os.path.join(self.assets_dir, "_fallback_placeholder.mp4")
@@ -92,7 +92,6 @@ class AssetManager:
 
     @staticmethod
     def _is_usable_video_file(path):
-        """Return True only for non-empty, probeable video files with positive duration."""
         if not isinstance(path, str) or not os.path.isfile(path):
             return False
         try:
@@ -101,11 +100,71 @@ class AssetManager:
             probe = ffmpeg.probe(path)
             streams = probe.get("streams") or []
             duration = float((probe.get("format") or {}).get("duration") or 0)
-            return duration > 0 and any(
-                stream.get("codec_type") == "video" for stream in streams
-            )
+            return duration > 0 and any(stream.get("codec_type") == "video" for stream in streams)
         except Exception:
             return False
+
+    @staticmethod
+    def _clean_text(value: object) -> str:
+        return re.sub(r"\s+", " ", str(value or "")).strip()
+
+    @staticmethod
+    def _unique_nonempty(items: Iterable[str]) -> List[str]:
+        seen = set()
+        out: List[str] = []
+        for item in items:
+            clean = AssetManager._clean_text(item)
+            if not clean:
+                continue
+            key = clean.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(clean)
+        return out
+
+    @staticmethod
+    def _compact_query(text: str, limit: int = 6) -> str:
+        words = [word for word in re.split(r"\s+", AssetManager._clean_text(text)) if word]
+        if not words:
+            return ""
+        return " ".join(words[:limit])
+
+    def _build_scene_queries(self, scene: dict) -> List[str]:
+        """Build richer Pexels queries from the full scene context."""
+        visual_1 = self._clean_text(scene.get("visual_1"))
+        visual_2 = self._clean_text(scene.get("visual_2"))
+        text = self._clean_text(scene.get("voiceover") or scene.get("text"))
+        dialogue = self._clean_text(scene.get("dialogue"))
+        captions = self._clean_text(scene.get("captions") or scene.get("caption"))
+        mood = self._clean_text(scene.get("mood"))
+        beat = self._clean_text(scene.get("beat") or scene.get("hook"))
+
+        compact_text = self._compact_query(text, 7)
+        compact_dialogue = self._compact_query(dialogue, 5)
+        compact_caption = self._compact_query(captions, 5)
+        compact_mood = self._compact_query(mood, 2)
+        compact_beat = self._compact_query(beat, 3)
+
+        candidates = [
+            visual_1,
+            visual_2,
+            f"{visual_1} {compact_mood}".strip(),
+            f"{visual_2} {compact_mood}".strip(),
+            f"{visual_1} {compact_caption}".strip(),
+            f"{visual_2} {compact_caption}".strip(),
+            f"{compact_text} {visual_1}".strip(),
+            f"{compact_text} {visual_2}".strip(),
+            f"{compact_dialogue} {compact_mood}".strip(),
+            f"{compact_beat} {visual_1}".strip(),
+            f"{compact_beat} {visual_2}".strip(),
+            compact_text,
+            compact_dialogue,
+            compact_caption,
+            compact_mood,
+        ]
+
+        return self._unique_nonempty(candidates)
 
     def search_video(self, query, duration_min=4, _depth=0):
         """
@@ -118,7 +177,7 @@ class AssetManager:
         if not self.api_key:
             return None
 
-        query = str(query).strip()
+        query = self._clean_text(query)
         if not query:
             return None
 
@@ -223,7 +282,6 @@ class AssetManager:
         if cached_path:
             return cached_path
 
-        # A valid cache is usable even when Pexels search is temporarily offline.
         if not isinstance(url, str) or not url.startswith(("http://", "https://")):
             return None
 
@@ -231,7 +289,7 @@ class AssetManager:
             try:
                 with requests.get(url, stream=True, timeout=15) as r:
                     r.raise_for_status()
-                    with open(temp_path, 'wb') as f:
+                    with open(temp_path, "wb") as f:
                         for chunk in r.iter_content(chunk_size=8192):
                             if chunk:
                                 f.write(chunk)
@@ -269,36 +327,40 @@ class AssetManager:
         for scene in script_data:
             if not isinstance(scene, dict):
                 print("   ❌ Skipping invalid scene payload.")
-                if placeholder:
-                    video_pairs.append((placeholder, placeholder))
-                else:
-                    video_pairs.append(None)
+                video_pairs.append((placeholder, placeholder) if placeholder else None)
                 continue
 
-            scene_id = scene.get('id', len(video_pairs) + 1)
+            scene_id = scene.get("id", len(video_pairs) + 1)
+            queries = self._build_scene_queries(scene)
+            if not queries:
+                queries = ["abstract"]
 
-            # 1. Get Search Terms
-            query_a = str(scene.get('visual_1') or scene.get('keywords') or 'abstract').strip()
-            query_b = str(scene.get('visual_2') or query_a).strip()
+            query_a = queries[0]
+            query_b = queries[1] if len(queries) > 1 else query_a
+
             key_a = hashlib.sha256(query_a.casefold().encode("utf-8")).hexdigest()[:12]
             key_b = hashlib.sha256(query_b.casefold().encode("utf-8")).hexdigest()[:12]
 
-            # 2. Reuse cached Clip A before contacting Pexels. Query-keyed names
-            # prevent one topic from reusing another topic's scene-number cache.
             filename_a = f"scene_{scene_id}_{key_a}_a.mp4"
             path_a = self._get_cached_video(filename_a)
             if not path_a:
-                url_a = self.search_video(query_a)
-                path_a = self.download_video(url_a, filename_a)
+                path_a = None
+                for candidate in queries:
+                    url_a = self.search_video(candidate)
+                    path_a = self.download_video(url_a, filename_a)
+                    if path_a:
+                        break
 
-            # 3. Reuse cached Clip B before contacting Pexels as well.
             filename_b = f"scene_{scene_id}_{key_b}_b.mp4"
             path_b = self._get_cached_video(filename_b)
             if not path_b:
-                url_b = self.search_video(query_b)
-                path_b = self.download_video(url_b, filename_b)
+                path_b = None
+                for candidate in queries[1:] + queries[:1]:
+                    url_b = self.search_video(candidate)
+                    path_b = self.download_video(url_b, filename_b)
+                    if path_b:
+                        break
 
-            # 4. Fallback Logic (Self-Healing)
             if not path_a and path_b:
                 path_a = path_b
                 print(f"      ⚠️ Scene {scene_id} Clip A missing. Using Clip B for both.")
@@ -317,7 +379,6 @@ class AssetManager:
                     path_b = path_b or placeholder
                     print(f"      ⚠️ Scene {scene_id} patched with fallback placeholder clip.")
 
-            # 5. Final Check
             if path_a and path_b:
                 video_pairs.append((path_a, path_b))
                 print(f"   ✅ Scene {scene_id} Ready (A + B).")
@@ -337,12 +398,19 @@ class AssetManager:
 if __name__ == "__main__":
     manager = AssetManager()
 
-    # Test with new dual-visual format
     test_script = [
         {
             "id": 1,
+            "text": "A sudden twist changes everything.",
+            "voiceover": "A sudden twist changes everything.",
+            "dialogue": "That changes everything.",
+            "captions": "Sudden twist",
             "visual_1": "cyberpunk city neon",
             "visual_2": "hacker typing computer",
+            "sound": "glitch hit",
+            "edit": "quick whip pan",
+            "camera": "dramatic zoom",
+            "mood": "turn",
         }
     ]
 
