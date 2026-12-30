@@ -1,10 +1,81 @@
 from typing import Any, Dict, List
+import re
 
 
 class ContentQualityScorer:
     """Pre-render quality gate for AI generated Shorts."""
 
     MIN_SCENES = 6
+    MIN_TEXT_LENGTH = 20
+    _HOOK_TRIGGERS = (
+        "why",
+        "how",
+        "secret",
+        "never",
+        "impossible",
+        "discovered",
+        "surprising",
+        "strange",
+        "hidden",
+        "nobody",
+        "experts",
+        "what",
+        "could",
+        "did you know",
+    )
+    _PAYOFF_TRIGGERS = (
+        "that is why",
+        "which is why",
+        "in the end",
+        "as a result",
+        "finally",
+        "so",
+        "therefore",
+        "this means",
+    )
+    _GENERIC_VISUAL_TOKENS = (
+        "b-roll",
+        "broll",
+        "background",
+        "clip",
+        "footage",
+        "scene",
+        "shot",
+        "video",
+    )
+
+    @staticmethod
+    def _normalize_text(value: Any) -> str:
+        return re.sub(r"\s+", " ", str(value or "")).strip().lower()
+
+    @classmethod
+    def _contains_any(cls, text: str, phrases) -> bool:
+        return any(phrase in text for phrase in phrases)
+
+    @classmethod
+    def _hook_strength(cls, first_text: str) -> float:
+        if not first_text:
+            return 0.0
+
+        score = 0.0
+        if cls._contains_any(first_text, cls._HOOK_TRIGGERS):
+            score += 0.55
+        if "?" in first_text:
+            score += 0.15
+        if any(char.isdigit() for char in first_text):
+            score += 0.10
+        if len(first_text) >= 50:
+            score += 0.10
+        if len(first_text) >= 80:
+            score += 0.05
+        if first_text.startswith(("in ", "on ", "at ")) and len(first_text) >= 60:
+            score += 0.05
+        return min(1.0, score)
+
+    @classmethod
+    def _visual_is_generic(cls, visual: str) -> bool:
+        normalized = cls._normalize_text(visual)
+        return not normalized or cls._contains_any(normalized, cls._GENERIC_VISUAL_TOKENS)
 
     @staticmethod
     def score_script(scenes: Any) -> Dict[str, Any]:
@@ -13,6 +84,9 @@ class ContentQualityScorer:
 
         score = 100
         issues: List[str] = []
+        normalized_texts: List[str] = []
+        normalized_visual_pairs: List[str] = []
+        strong_scene_count = 0
 
         if len(scenes) < ContentQualityScorer.MIN_SCENES:
             score -= 20
@@ -24,22 +98,68 @@ class ContentQualityScorer:
                 issues.append(f"invalid_scene_{index}")
                 continue
 
-            text = str(scene.get("text", "")).strip()
-            if len(text) < 20:
-                score -= 5
+            text = ContentQualityScorer._normalize_text(scene.get("text", ""))
+            visual_1 = ContentQualityScorer._normalize_text(scene.get("visual_1", ""))
+            visual_2 = ContentQualityScorer._normalize_text(scene.get("visual_2", ""))
+            normalized_texts.append(text)
+            normalized_visual_pairs.append(f"{visual_1}|{visual_2}")
+
+            if len(text) < ContentQualityScorer.MIN_TEXT_LENGTH:
+                score -= 8
                 issues.append(f"weak_scene_{index}")
+            else:
+                strong_scene_count += 1
 
-            if not scene.get("visual_1") or not scene.get("visual_2"):
-                score -= 5
+            if not visual_1 or not visual_2:
+                score -= 8
                 issues.append(f"missing_visuals_{index}")
+            elif visual_1 == visual_2:
+                score -= 4
+                issues.append(f"repeated_visual_pair_{index}")
 
-        first_text = str(scenes[0].get("text", "")).lower()
-        hook_words = ["why", "how", "secret", "never", "impossible", "discovered"]
-        if not any(word in first_text for word in hook_words):
+            if ContentQualityScorer._visual_is_generic(visual_1) or ContentQualityScorer._visual_is_generic(visual_2):
+                score -= 3
+                issues.append(f"generic_visuals_{index}")
+
+        unique_text_ratio = len(set(normalized_texts)) / len(normalized_texts)
+        unique_visual_ratio = len(set(normalized_visual_pairs)) / len(normalized_visual_pairs)
+
+        if unique_text_ratio < 0.9:
             score -= 10
-            issues.append("weak_hook")
+            issues.append("repeated_scene_text")
+        elif unique_text_ratio < 1.0:
+            score -= 4
+            issues.append("some_repeated_scene_text")
 
-        score = max(0, score)
+        if unique_visual_ratio < 0.9:
+            score -= 8
+            issues.append("repeated_visuals")
+        elif unique_visual_ratio < 1.0:
+            score -= 3
+            issues.append("some_repeated_visuals")
+
+        first_text = normalized_texts[0] if normalized_texts else ""
+        hook_strength = ContentQualityScorer._hook_strength(first_text)
+        if hook_strength < 0.45:
+            score -= 15
+            issues.append("weak_hook")
+        elif hook_strength < 0.65:
+            score -= 5
+            issues.append("soft_hook")
+
+        last_text = normalized_texts[-1] if normalized_texts else ""
+        if last_text and not ContentQualityScorer._contains_any(last_text, ContentQualityScorer._PAYOFF_TRIGGERS):
+            score -= 5
+            issues.append("weak_payoff")
+
+        if strong_scene_count < max(4, len(scenes) - 1):
+            score -= 5
+            issues.append("too_many_short_scenes")
+
+        if len(scenes) >= 6 and unique_text_ratio >= 0.95 and unique_visual_ratio >= 0.95 and hook_strength >= 0.65:
+            score += 2
+
+        score = max(0, min(100, score))
         return {
             "score": score,
             "status": "passed" if score >= 70 else "blocked",
