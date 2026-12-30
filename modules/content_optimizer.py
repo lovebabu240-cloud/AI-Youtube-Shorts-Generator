@@ -56,6 +56,16 @@ _GENERIC_VISUAL_TOKENS = (
     "video",
 )
 
+_GENERIC_STORY_BEATS = (
+    "the first clue is smaller",
+    "the final result is simple",
+    "that is the reason people keep watching",
+    "then the pattern starts to grow",
+    "that is where the twist makes everything click together",
+    "it all lands exactly how you expect now",
+    "suddenly the outcome feels much bigger than the setup suggested",
+)
+
 
 def _normalize_text(value) -> str:
     return re.sub(r"\s+", " ", str(value or "")).strip().lower()
@@ -90,6 +100,11 @@ def _visual_is_generic(visual: str) -> bool:
     return not normalized or _contains_any(normalized, _GENERIC_VISUAL_TOKENS)
 
 
+def _story_is_generic(text: str) -> bool:
+    normalized = _normalize_text(text)
+    return bool(normalized) and _contains_any(normalized, _GENERIC_STORY_BEATS)
+
+
 def score_script(scenes: List[Dict]) -> ContentScore:
     """Score generated scenes before rendering.
 
@@ -108,6 +123,7 @@ def score_script(scenes: List[Dict]) -> ContentScore:
     edit_count = 0
     camera_count = 0
     rich_scene_count = 0
+    generic_story_count = 0
 
     for scene in scenes:
         text = _normalize_text(scene.get("text", ""))
@@ -121,6 +137,8 @@ def score_script(scenes: List[Dict]) -> ContentScore:
         camera = _normalize_text(scene.get("camera", ""))
 
         spoken = text or voiceover
+        if _story_is_generic(f"{spoken} {voiceover}"):
+            generic_story_count += 1
         normalized_texts.append(spoken)
         visual_pairs.append(f"{visual_1}|{visual_2}")
 
@@ -173,6 +191,8 @@ def score_script(scenes: List[Dict]) -> ContentScore:
         structure_health += 0.01
     if rich_scene_count / scene_total >= 0.5:
         structure_health += 0.03
+    if generic_story_count:
+        structure_health -= min(0.25, 0.08 * generic_story_count)
 
     retention_risk = round(max(0.0, min(1.0, 1.0 - min(1.0, structure_health))), 3)
 
@@ -183,5 +203,8 @@ def score_script(scenes: List[Dict]) -> ContentScore:
 
     if weak_scene_count:
         retention_risk = round(min(1.0, retention_risk + min(0.2, weak_scene_count / (len(scenes) * 5))), 3)
+    if generic_story_count:
+        retention_risk = round(min(1.0, retention_risk + min(0.25, 0.06 * generic_story_count)), 3)
+        hook = round(max(0.0, hook - min(0.25, 0.04 * generic_story_count)), 3)
 
     return ContentScore(hook, clarity, retention_risk, visual_variety)
