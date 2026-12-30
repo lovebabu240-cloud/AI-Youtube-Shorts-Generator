@@ -23,6 +23,22 @@ class ContentSignalsTests(unittest.TestCase):
         self.assertIn("weak_hook", gate["issues"])
         self.assertGreater(optimizer.retention_risk, 0.3)
 
+    def test_generic_story_beats_are_blocked(self):
+        scenes = [
+            {"id": 1, "text": "The first clue is smaller than most people notice.", "visual_1": "close detail", "visual_2": "quick zoom", "mood": "hook"},
+            {"id": 2, "text": "Then the pattern starts to grow and the story changes fast.", "visual_1": "pattern chart", "visual_2": "motion streaks", "mood": "context"},
+            {"id": 3, "text": "That is where the twist makes everything click together.", "visual_1": "light bulb", "visual_2": "twist reveal", "mood": "turn"},
+            {"id": 4, "text": "The final result is simple, sharp, and memorable.", "visual_1": "summary graphic", "visual_2": "clean ending", "mood": "reveal"},
+            {"id": 5, "text": "That is the reason people keep watching until the end.", "visual_1": "watch timer", "visual_2": "people reacting", "mood": "reveal"},
+            {"id": 6, "text": "It all lands exactly how you expect now.", "visual_1": "closing frame", "visual_2": "final beat", "mood": "ending"},
+        ]
+
+        gate = ContentQualityScorer.score_script(scenes)
+
+        self.assertEqual(gate["status"], "blocked")
+        self.assertLess(gate["score"], 70)
+        self.assertIn("generic_story_beats", gate["issues"])
+
     def test_strong_script_scores_high(self):
         scenes = [
             {"id": 1, "text": "Why scientists say honey never spoils still surprises experts today.", "visual_1": "honey jar closeup", "visual_2": "science lab microscope", "mood": "hook"},
