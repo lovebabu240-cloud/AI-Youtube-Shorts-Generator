@@ -2,8 +2,8 @@ name: Generate Short
 
 on:
   schedule:
-    # Run once per day at 7:30 PM IST so the pipeline matches the daily automation budget.
-    - cron: "0 14 * * *"
+    # Heartbeat every hour so uploads follow readiness, not one fixed publish slot.
+    - cron: "0 * * * *"
   workflow_dispatch:
     inputs:
       count:
