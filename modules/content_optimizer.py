@@ -1,6 +1,7 @@
 """Lightweight content quality signals for unattended Shorts generation."""
 
 from dataclasses import dataclass
+import re
 from typing import Dict, List
 
 
@@ -16,6 +17,79 @@ class ContentScore:
         return round((self.hook + self.clarity + self.visual_variety + (1 - self.retention_risk)) / 4, 3)
 
 
+_HOOK_TRIGGERS = (
+    "why",
+    "how",
+    "secret",
+    "never",
+    "impossible",
+    "discovered",
+    "surprising",
+    "strange",
+    "hidden",
+    "nobody",
+    "experts",
+    "what",
+    "could",
+    "did you know",
+)
+
+_PAYOFF_TRIGGERS = (
+    "that is why",
+    "which is why",
+    "in the end",
+    "as a result",
+    "finally",
+    "so",
+    "therefore",
+    "this means",
+)
+
+_GENERIC_VISUAL_TOKENS = (
+    "b-roll",
+    "broll",
+    "background",
+    "clip",
+    "footage",
+    "scene",
+    "shot",
+    "video",
+)
+
+
+def _normalize_text(value) -> str:
+    return re.sub(r"\s+", " ", str(value or "")).strip().lower()
+
+
+def _contains_any(text: str, phrases) -> bool:
+    return any(phrase in text for phrase in phrases)
+
+
+def _hook_strength(first_text: str) -> float:
+    if not first_text:
+        return 0.0
+
+    score = 0.0
+    if _contains_any(first_text, _HOOK_TRIGGERS):
+        score += 0.55
+    if "?" in first_text:
+        score += 0.15
+    if any(char.isdigit() for char in first_text):
+        score += 0.10
+    if len(first_text) >= 50:
+        score += 0.10
+    if len(first_text) >= 80:
+        score += 0.05
+    if first_text.startswith(("in ", "on ", "at ")) and len(first_text) >= 60:
+        score += 0.05
+    return min(1.0, score)
+
+
+def _visual_is_generic(visual: str) -> bool:
+    normalized = _normalize_text(visual)
+    return not normalized or _contains_any(normalized, _GENERIC_VISUAL_TOKENS)
+
+
 def score_script(scenes: List[Dict]) -> ContentScore:
     """Score generated scenes before rendering.
 
@@ -24,12 +98,50 @@ def score_script(scenes: List[Dict]) -> ContentScore:
     if not scenes:
         return ContentScore(0, 0, 1, 0)
 
-    first = str(scenes[0].get("text", "")).lower()
-    hook_words = ("why", "how", "secret", "never", "impossible", "discovered", "did you know")
-    hook = min(1.0, sum(word in first for word in hook_words) / 2)
+    normalized_texts: List[str] = []
+    visual_pairs: List[str] = []
+    complete_scenes = 0
+    weak_scene_count = 0
 
-    clear = sum(bool(str(scene.get("text", "")).strip()) for scene in scenes) / len(scenes)
-    visuals = sum(bool(scene.get("visual_1") and scene.get("visual_2")) for scene in scenes) / len(scenes)
-    repetition = len({str(scene.get("text", "")) for scene in scenes}) / len(scenes)
+    for scene in scenes:
+        text = _normalize_text(scene.get("text", ""))
+        visual_1 = _normalize_text(scene.get("visual_1", ""))
+        visual_2 = _normalize_text(scene.get("visual_2", ""))
 
-    return ContentScore(hook, clear, 1 - repetition, visuals)
+        normalized_texts.append(text)
+        visual_pairs.append(f"{visual_1}|{visual_2}")
+
+        if text and len(text) >= 20 and visual_1 and visual_2 and visual_1 != visual_2:
+            complete_scenes += 1
+        if not text or len(text) < 20 or not visual_1 or not visual_2:
+            weak_scene_count += 1
+
+    first = normalized_texts[0]
+    hook = _hook_strength(first)
+
+    clarity = round(min(1.0, complete_scenes / len(scenes)), 3)
+
+    unique_text_ratio = len(set(normalized_texts)) / len(normalized_texts)
+    unique_visual_ratio = len(set(visual_pairs)) / len(visual_pairs)
+
+    payoff = 0.45
+    last_text = normalized_texts[-1] if normalized_texts else ""
+    if last_text and _contains_any(last_text, _PAYOFF_TRIGGERS):
+        payoff = 1.0
+    elif last_text and len(last_text) >= 40:
+        payoff = 0.75
+    elif last_text:
+        payoff = 0.55
+
+    structure_health = (unique_text_ratio * 0.45) + (unique_visual_ratio * 0.35) + (payoff * 0.20)
+    retention_risk = round(max(0.0, 1.0 - structure_health), 3)
+
+    visual_variety = round(min(1.0, unique_visual_ratio), 3)
+
+    if any(_visual_is_generic(scene.get("visual_1", "")) or _visual_is_generic(scene.get("visual_2", "")) for scene in scenes):
+        visual_variety = round(max(0.0, visual_variety - 0.05), 3)
+
+    if weak_scene_count:
+        retention_risk = round(min(1.0, retention_risk + min(0.2, weak_scene_count / (len(scenes) * 5))), 3)
+
+    return ContentScore(hook, clarity, retention_risk, visual_variety)
