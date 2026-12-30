@@ -102,11 +102,20 @@ def score_script(scenes: List[Dict]) -> ContentScore:
     visual_pairs: List[str] = []
     complete_scenes = 0
     weak_scene_count = 0
+    dialogue_count = 0
+    sound_count = 0
+    caption_count = 0
+    edit_count = 0
 
     for scene in scenes:
         text = _normalize_text(scene.get("text", ""))
         visual_1 = _normalize_text(scene.get("visual_1", ""))
         visual_2 = _normalize_text(scene.get("visual_2", ""))
+        dialogue = _normalize_text(scene.get("dialogue", ""))
+        sound = _normalize_text(scene.get("sound", ""))
+        captions = _normalize_text(scene.get("captions", ""))
+        edit = _normalize_text(scene.get("edit", ""))
+        camera = _normalize_text(scene.get("camera", ""))
 
         normalized_texts.append(text)
         visual_pairs.append(f"{visual_1}|{visual_2}")
@@ -115,6 +124,15 @@ def score_script(scenes: List[Dict]) -> ContentScore:
             complete_scenes += 1
         if not text or len(text) < 20 or not visual_1 or not visual_2:
             weak_scene_count += 1
+
+        if dialogue:
+            dialogue_count += 1
+        if sound:
+            sound_count += 1
+        if captions:
+            caption_count += 1
+        if edit or camera:
+            edit_count += 1
 
     first = normalized_texts[0]
     hook = _hook_strength(first)
@@ -133,7 +151,18 @@ def score_script(scenes: List[Dict]) -> ContentScore:
     elif last_text:
         payoff = 0.55
 
-    structure_health = (unique_text_ratio * 0.45) + (unique_visual_ratio * 0.35) + (payoff * 0.20)
+    structure_health = (unique_text_ratio * 0.45) + (unique_visual_ratio * 0.3) + (payoff * 0.15)
+    richness_bonus = 0.0
+    scene_total = max(1, len(scenes))
+    if dialogue_count / scene_total >= 0.6:
+        richness_bonus += 0.05
+    if sound_count / scene_total >= 0.6:
+        richness_bonus += 0.03
+    if caption_count / scene_total >= 0.6:
+        richness_bonus += 0.02
+    if edit_count / scene_total >= 0.6:
+        richness_bonus += 0.02
+    structure_health = min(1.0, structure_health + richness_bonus)
     retention_risk = round(max(0.0, 1.0 - structure_health), 3)
 
     visual_variety = round(min(1.0, unique_visual_ratio), 3)
