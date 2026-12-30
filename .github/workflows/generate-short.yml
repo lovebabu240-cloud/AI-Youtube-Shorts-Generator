@@ -43,9 +43,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
-      AUTOMATION_PUBLISH_WINDOW_START: ${{ vars.AUTOMATION_PUBLISH_WINDOW_START || '' }}
-      AUTOMATION_PUBLISH_WINDOW_END: ${{ vars.AUTOMATION_PUBLISH_WINDOW_END || '' }}
-      AUTOMATION_FORCE_RUN: ${{ vars.AUTOMATION_FORCE_RUN || '' }}
+      # Default smart window: evening audience peak in Asia/Kolkata.
+      # Override later with repository variables if you want a different slot.
+      AUTOMATION_PUBLISH_WINDOW_START: ${{ vars.AUTOMATION_PUBLISH_WINDOW_START || '18:00' }}
+      AUTOMATION_PUBLISH_WINDOW_END: ${{ vars.AUTOMATION_PUBLISH_WINDOW_END || '23:30' }}
+      AUTOMATION_FORCE_RUN: ${{ vars.AUTOMATION_FORCE_RUN || 'false' }}
 
     steps:
       - name: Validate workflow mode
