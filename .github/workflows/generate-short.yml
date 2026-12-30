@@ -2,8 +2,8 @@ name: Generate Short
 
 on:
   schedule:
-    # Run once per day so the pipeline matches the daily automation budget.
-    - cron: "0 18 * * *"
+    # Run once per day at 7:30 PM IST so the pipeline matches the daily automation budget.
+    - cron: "0 14 * * *"
   workflow_dispatch:
     inputs:
       count:
@@ -41,7 +41,7 @@ concurrency:
 jobs:
   generate:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
 
     steps:
       - name: Validate workflow mode
@@ -164,10 +164,19 @@ jobs:
           AUTOMATION_TARGET_VIDEOS: ${{ vars.AUTOMATION_TARGET_VIDEOS || '1' }}
           AUTOMATION_MAX_VIDEOS: ${{ vars.AUTOMATION_MAX_VIDEOS || '3' }}
           AUTOMATION_MAX_GENERATION_ATTEMPTS: ${{ vars.AUTOMATION_MAX_GENERATION_ATTEMPTS || '3' }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
           INPUT_COUNT: ${{ github.event.inputs.count || vars.AUTOMATION_TARGET_VIDEOS || '1' }}
           INPUT_LANG: ${{ github.event.inputs.lang || 'pt-BR' }}
+          INPUT_GENERATE_ONLY: ${{ github.event.inputs.generate_only || 'false' }}
+          INPUT_UPLOAD_ONLY: ${{ github.event.inputs.upload_only || 'false' }}
         run: |
-          python daily_pipeline.py --count "$INPUT_COUNT" --lang "$INPUT_LANG" --generate-only
+          if [ "$INPUT_GENERATE_ONLY" = "true" ]; then
+            python daily_pipeline.py --count "$INPUT_COUNT" --lang "$INPUT_LANG" --generate-only
+          else
+            python daily_pipeline.py --count "$INPUT_COUNT" --lang "$INPUT_LANG"
+          fi
 
       - name: Stage pending videos for the next run
         id: stage_pending
