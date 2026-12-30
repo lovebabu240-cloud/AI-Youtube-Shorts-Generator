@@ -85,13 +85,10 @@ def _is_lock_stale(lock_info: Dict[str, Any]) -> bool:
             os.kill(pid, 0)
             return False
         except ProcessLookupError:
-            # The owning process is definitely gone.
             return True
         except PermissionError:
-            # The process exists but cannot be inspected; never steal its lock.
             return False
         except OSError:
-            # Unknown OS errors are treated conservatively as a live owner.
             return False
         except Exception:
             return False
@@ -122,8 +119,6 @@ def _acquire_run_lock() -> bool:
         if lock_info:
             stale = _is_lock_stale(lock_info)
         else:
-            # An empty/malformed file may be a just-created lock whose owner
-            # has not written metadata yet. Reclaim only after the stale age.
             try:
                 lock_age = datetime.now(timezone.utc).timestamp() - os.path.getmtime(RUN_LOCK_FILE)
                 stale = lock_age >= LOCK_STALE_SECONDS
@@ -174,8 +169,6 @@ def _release_run_lock() -> None:
         if not os.path.exists(RUN_LOCK_FILE):
             return
 
-        # Only remove a lock that is still owned by this process. If another
-        # process replaced it, leave that process's lock untouched.
         lock_info = _read_run_lock()
         if lock_info.get("pid") != os.getpid():
             print("⚠️ Run lock ownership changed; leaving the lock untouched.")
@@ -202,8 +195,6 @@ def _prune_checkpoint_files(max_age_days: int = 30, max_files: int = 200) -> Non
         return
 
     for entry in entries:
-        # State files use a 16-character signature followed by .json.
-        # Preserve locks, temporary files, and any unrelated files.
         if not entry.is_file(follow_symlinks=False):
             continue
         if not entry.name.endswith(".json") or len(entry.name) != 21:
@@ -223,7 +214,6 @@ def _prune_checkpoint_files(max_age_days: int = 30, max_files: int = 200) -> Non
         else:
             candidates.append((modified, entry.path, entry.name))
 
-    # Keep the newest checkpoints if a burst of failures exceeded the cap.
     candidates.sort(reverse=True)
     for _, path, filename in candidates[max(0, max_files):]:
         try:
@@ -233,15 +223,32 @@ def _prune_checkpoint_files(max_age_days: int = 30, max_files: int = 200) -> Non
             print(f"⚠️ Could not remove excess checkpoint {filename}: {exc}")
 
 
+def _is_rich_scene(scene: Any) -> bool:
+    if not isinstance(scene, dict):
+        return False
+
+    required = (
+        "text",
+        "voiceover",
+        "dialogue",
+        "captions",
+        "visual_1",
+        "visual_2",
+        "sound",
+        "edit",
+        "camera",
+        "mood",
+        "pace",
+    )
+    return all(str(scene.get(field, "")).strip() for field in required)
+
+
 def _is_valid_scene_list(value: Any) -> bool:
     if not isinstance(value, list) or not value:
         return False
-    for scene in value:
-        if not isinstance(scene, dict):
-            return False
-        if not str(scene.get("text", "")).strip():
-            return False
-    return True
+    if len(value) < 6:
+        return False
+    return all(_is_rich_scene(scene) for scene in value)
 
 
 def _has_valid_media_stream(path: Any, stream_type: str) -> bool:
@@ -279,7 +286,6 @@ def _is_valid_asset_map(value: Any, scene_count: int) -> bool:
         return False
 
     for pair in value:
-        # None is an intentional signal to render a generated placeholder.
         if pair is None:
             continue
         if not isinstance(pair, (list, tuple)) or len(pair) != 2:
@@ -332,11 +338,14 @@ def _build_asset_quality_report(assets_map: Any, scene_count: int) -> Dict[str, 
             real_scenes += 1
 
     placeholder_scenes = max(0, scene_count - real_scenes)
+    coverage = real_scenes / max(1, scene_count)
+    status = "passed" if coverage >= 0.7 and real_scenes >= 4 else "blocked_no_real_visuals"
     return {
-        "status": "passed" if real_scenes > 0 else "blocked_no_real_visuals",
+        "status": status,
         "scene_count": scene_count,
         "real_visual_scenes": real_scenes,
         "placeholder_scenes": placeholder_scenes,
+        "coverage": round(coverage, 3),
     }
 
 
@@ -420,10 +429,6 @@ def _clear_state(signature: str) -> None:
 
 
 def clean_cache():
-    """
-    Safely deletes temporary files.
-    Includes a Safety Lock to prevent deleting anything outside the project.
-    """
     print("🧹 Cleaning up temporary files...")
 
     folders_to_clean = [
@@ -443,8 +448,6 @@ def clean_cache():
         for filename in os.listdir(folder):
             file_path = os.path.join(folder, filename)
 
-            # Checkpoints contain resumable stage state and the active run lock.
-            # Never remove this directory during normal cache cleanup.
             if (
                 os.path.abspath(folder) == os.path.abspath(os.path.join(os.getcwd(), "assets", "temp"))
                 and filename == "checkpoints"
@@ -465,10 +468,6 @@ def clean_cache():
 
 
 def preflight(args=None):
-    """
-    Verifies everything an unattended run depends on. Returns a list of problems;
-    an empty list means the pipeline is safe to start.
-    """
     problems = []
 
     if args is not None and args.upload:
@@ -476,8 +475,7 @@ def preflight(args=None):
             import modules.publisher  # noqa: F401
         except ImportError as e:
             problems.append(
-                f"--upload needs the Google client libraries ({e}). "
-                "Run: pip install -r requirements.txt"
+                f"--upload needs the Google client libraries ({e}). Run: pip install -r requirements.txt"
             )
         for key in ("YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET", "YOUTUBE_REFRESH_TOKEN"):
             if not os.getenv(key):
@@ -492,8 +490,7 @@ def preflight(args=None):
         print("⚠️ GEMINI_API_KEY is missing — fallback scripts will be used.")
     if not os.getenv("PEXELS_API_KEY"):
         print(
-            "⚠️ PEXELS_API_KEY is missing — the pipeline will fall back to placeholder "
-            "visuals and keep running in degraded mode."
+            "⚠️ PEXELS_API_KEY is missing — the pipeline will fall back to placeholder visuals and keep running in degraded mode."
         )
 
     avatar = os.path.join(os.getcwd(), "assets", "avatar", "avatars.mp4")
@@ -504,7 +501,6 @@ def preflight(args=None):
 
 
 def build_output_name(prefix="short"):
-    # Microseconds prevent fast batch runs from overwriting one another.
     return f"{prefix}_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.mp4"
 
 
@@ -515,10 +511,6 @@ def _state_summary_from_script(script_data):
 
 
 async def generate_one(args, run_index: int = 0):
-    """
-    Runs the full pipeline once. Returns the final video path, or None on failure.
-    Uses a checkpoint file so reruns can reuse topic, script, assets, and final render.
-    """
     signature = _run_signature(args, run_index)
     state = _load_state(signature)
 
@@ -605,8 +597,7 @@ async def generate_one(args, run_index: int = 0):
             final_scene_paths = composer.render_all_scenes(script, assets_map)
             if not _is_valid_rendered_scenes(final_scene_paths, len(script), composer):
                 raise RuntimeError(
-                    f"Rendered scene validation failed: expected {len(script)} valid scenes, "
-                    f"received {len(final_scene_paths) if isinstance(final_scene_paths, list) else 0}."
+                    f"Rendered scene validation failed: expected {len(script)} valid scenes, received {len(final_scene_paths) if isinstance(final_scene_paths, list) else 0}."
                 )
             state["final_scene_paths"] = final_scene_paths
             state["status"] = "scenes_rendered"
@@ -631,8 +622,7 @@ async def generate_one(args, run_index: int = 0):
             final_path = composer.concatenate_with_transitions(final_scene_paths, output_name)
             if not _is_valid_final_path(final_path):
                 raise RuntimeError(
-                    "Final render failed ffprobe validation: expected a valid file "
-                    "with positive duration and both video and audio streams."
+                    "Final render failed ffprobe validation: expected a valid file with positive duration and both video and audio streams."
                 )
             state["final_path"] = final_path
             state["status"] = "rendered"
@@ -651,7 +641,7 @@ async def generate_one(args, run_index: int = 0):
     _save_state(signature, state)
 
     if quality_report["status"] == "blocked_no_real_visuals":
-        print("❌ Quality gate blocked this video: no real stock-visual scenes were available.")
+        print("❌ Quality gate blocked this video: not enough real stock-visual scenes were available.")
         state["status"] = "quality_blocked"
         _save_state(signature, state)
         if args.upload:
