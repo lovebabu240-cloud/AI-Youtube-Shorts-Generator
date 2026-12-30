@@ -15,14 +15,25 @@ class AudioEngine:
     @staticmethod
     def _estimate_duration(text: str) -> float:
         words = max(1, len((text or "").split()))
-        # Rough fallback for Portuguese/English narration pacing.
         return max(3.0, min(18.0, words * 0.34 + 1.2))
 
+    @staticmethod
+    def _compose_spoken_text(scene: dict) -> str:
+        parts = []
+        text = str(scene.get("text", "")).strip()
+        dialogue = str(scene.get("dialogue", "")).strip()
+        caption = str(scene.get("captions", "")).strip()
+
+        if text:
+            parts.append(text)
+        if dialogue and dialogue not in text:
+            parts.append(dialogue)
+        elif caption and caption not in text and caption not in dialogue:
+            parts.append(caption)
+
+        return " . ".join(part for part in parts if part).strip()
+
     def _generate_silent_audio(self, text: str, output_filename: str):
-        """
-        Creates a silent MP3 fallback if TTS is unavailable.
-        This keeps the pipeline moving even when voice generation fails.
-        """
         output_path = os.path.join(self.output_dir, output_filename)
         duration = self._estimate_duration(text)
 
@@ -45,13 +56,9 @@ class AudioEngine:
             raise
 
     async def generate_audio(self, text, output_filename, retries=3):
-        """
-        Generates MP3 with retry logic to handle connection drops.
-        """
         output_path = os.path.join(self.output_dir, output_filename)
         temp_output_path = f"{output_path}.part"
 
-        # A .part file may remain if a previous process was killed mid-synthesis.
         if os.path.exists(temp_output_path):
             try:
                 os.remove(temp_output_path)
@@ -60,8 +67,6 @@ class AudioEngine:
                     f"Could not remove incomplete TTS temporary file: {temp_output_path}"
                 ) from exc
 
-        # The filename is content-addressed by voice and narration; reuse only
-        # a previously generated file that still parses as valid MP3 audio.
         if os.path.exists(output_path):
             if self.get_audio_duration(output_path) > 0:
                 print(f"      ♻️ Reusing cached audio: {output_filename}")
@@ -73,8 +78,7 @@ class AudioEngine:
 
         for attempt in range(retries):
             try:
-                # Rate +10% for engagement
-                communicate = edge_tts.Communicate(text, self.voice, rate="+10%")
+                communicate = edge_tts.Communicate(text, self.voice, rate="+3%")
                 try:
                     timeout_seconds = float(os.getenv("TTS_REQUEST_TIMEOUT_SECONDS", "90"))
                     if timeout_seconds <= 0:
@@ -93,8 +97,6 @@ class AudioEngine:
                             return output_path
                     raise ValueError("TTS returned an empty or unreadable audio file")
                 finally:
-                    # Never leave a partial temporary render to be mistaken for
-                    # a reusable cache entry on the next attempt or process run.
                     if os.path.exists(temp_output_path):
                         try:
                             os.remove(temp_output_path)
@@ -104,7 +106,7 @@ class AudioEngine:
             except Exception as e:
                 print(f"      ⚠️ Audio Error (Attempt {attempt+1}/{retries}): {e}")
                 if attempt < retries - 1:
-                    await asyncio.sleep(2)  # Wait 2 seconds before retrying
+                    await asyncio.sleep(2)
                 else:
                     print("      ⚠️ Falling back to silent audio.")
                     fallback_path = self._generate_silent_audio(text, output_filename)
@@ -122,36 +124,27 @@ class AudioEngine:
 
     async def process_script(self, script_data):
         print(f"🎙️ Starting Audio Generation for {len(script_data)} scenes...")
-
-        # Every scene should survive audio failures so the automation can still render.
         narrated = []
 
         for scene in script_data:
             scene_id = scene['id']
-            text = scene['text']
+            spoken_text = self._compose_spoken_text(scene) or scene.get('text', '')
             audio_key = hashlib.sha256(
-                f"{self.voice}\n{text}".encode("utf-8")
+                f"{self.voice}\n{spoken_text}".encode("utf-8")
             ).hexdigest()[:12]
             filename = f"voice_{scene_id}_{audio_key}.mp3"
 
             try:
-                # Generate Audio
-                file_path = await self.generate_audio(text, filename)
-
-                # Get Duration
+                file_path = await self.generate_audio(spoken_text, filename)
                 duration = self.get_audio_duration(file_path)
                 if duration <= 0:
                     raise RuntimeError(f"Scene {scene_id} produced invalid audio after fallback")
 
-                # Update Scene Data
                 scene['audio_path'] = file_path
                 scene['duration'] = duration
                 narrated.append(scene)
 
                 print(f"   ✅ Scene {scene_id}: {duration:.2f}s generated.")
-
-                # CRITICAL: Sleep for 1 second to be polite to the API
-                # This prevents the "Connection Timeout" error
                 await asyncio.sleep(1)
 
             except Exception as e:
