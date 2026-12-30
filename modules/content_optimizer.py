@@ -106,9 +106,12 @@ def score_script(scenes: List[Dict]) -> ContentScore:
     sound_count = 0
     caption_count = 0
     edit_count = 0
+    camera_count = 0
+    rich_scene_count = 0
 
     for scene in scenes:
         text = _normalize_text(scene.get("text", ""))
+        voiceover = _normalize_text(scene.get("voiceover", ""))
         visual_1 = _normalize_text(scene.get("visual_1", ""))
         visual_2 = _normalize_text(scene.get("visual_2", ""))
         dialogue = _normalize_text(scene.get("dialogue", ""))
@@ -117,12 +120,13 @@ def score_script(scenes: List[Dict]) -> ContentScore:
         edit = _normalize_text(scene.get("edit", ""))
         camera = _normalize_text(scene.get("camera", ""))
 
-        normalized_texts.append(text)
+        spoken = text or voiceover
+        normalized_texts.append(spoken)
         visual_pairs.append(f"{visual_1}|{visual_2}")
 
-        if text and len(text) >= 20 and visual_1 and visual_2 and visual_1 != visual_2:
+        if spoken and len(spoken) >= 20 and visual_1 and visual_2 and visual_1 != visual_2:
             complete_scenes += 1
-        if not text or len(text) < 20 or not visual_1 or not visual_2:
+        if not spoken or len(spoken) < 20 or not visual_1 or not visual_2:
             weak_scene_count += 1
 
         if dialogue:
@@ -131,8 +135,12 @@ def score_script(scenes: List[Dict]) -> ContentScore:
             sound_count += 1
         if captions:
             caption_count += 1
-        if edit or camera:
+        if edit:
             edit_count += 1
+        if camera:
+            camera_count += 1
+        if dialogue and sound and captions and edit and camera:
+            rich_scene_count += 1
 
     first = normalized_texts[0]
     hook = _hook_strength(first)
@@ -152,18 +160,21 @@ def score_script(scenes: List[Dict]) -> ContentScore:
         payoff = 0.55
 
     structure_health = (unique_text_ratio * 0.45) + (unique_visual_ratio * 0.3) + (payoff * 0.15)
-    richness_bonus = 0.0
     scene_total = max(1, len(scenes))
     if dialogue_count / scene_total >= 0.6:
-        richness_bonus += 0.05
+        structure_health += 0.04
     if sound_count / scene_total >= 0.6:
-        richness_bonus += 0.03
+        structure_health += 0.02
     if caption_count / scene_total >= 0.6:
-        richness_bonus += 0.02
+        structure_health += 0.02
     if edit_count / scene_total >= 0.6:
-        richness_bonus += 0.02
-    structure_health = min(1.0, structure_health + richness_bonus)
-    retention_risk = round(max(0.0, 1.0 - structure_health), 3)
+        structure_health += 0.02
+    if camera_count / scene_total >= 0.6:
+        structure_health += 0.01
+    if rich_scene_count / scene_total >= 0.5:
+        structure_health += 0.03
+
+    retention_risk = round(max(0.0, min(1.0, 1.0 - min(1.0, structure_health))), 3)
 
     visual_variety = round(min(1.0, unique_visual_ratio), 3)
 
