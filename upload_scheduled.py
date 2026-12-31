@@ -33,8 +33,8 @@ REPORT_FILE = os.path.join(VIDEO_DIR, "automation_run_report.json")
 UPLOAD_LOCK_FILE = os.path.join(VIDEO_DIR, ".upload.lock")
 UPLOAD_LOCK_STALE_SECONDS = 6 * 60 * 60
 SCHEDULE_LOG = os.path.join(PROJECT_DIR, "upload_schedule.log")
-DEFAULT_VIDEOS_PER_DAY = 2
-DELAY_BETWEEN_UPLOADS = 120  # 2 minutos entre cada vídeo
+DEFAULT_VIDEOS_PER_DAY = 1
+DELAY_BETWEEN_UPLOADS = 45  # Small buffer for manual batches; daily automation usually uploads one video.
 
 
 def log(msg):
