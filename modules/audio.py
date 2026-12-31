@@ -1,6 +1,9 @@
 import os
 import asyncio
 import hashlib
+import re
+from typing import Optional
+
 import ffmpeg
 import edge_tts
 from mutagen.mp3 import MP3
@@ -12,9 +15,9 @@ class AudioEngine:
         self.output_dir = os.path.join(os.getcwd(), "assets", "audio_clips")
         os.makedirs(self.output_dir, exist_ok=True)
         self._pace_rates = {
-            "fast": "+8%",
-            "medium": "+3%",
-            "slow": "-3%",
+            "fast": "+9%",
+            "medium": "+4%",
+            "slow": "-4%",
         }
 
     @staticmethod
@@ -23,7 +26,25 @@ class AudioEngine:
         return max(3.0, min(18.0, words * 0.34 + 1.2))
 
     @staticmethod
-    def _compose_spoken_text(scene: dict) -> str:
+    def _normalize_tts_text(text: str) -> str:
+        clean = " ".join(str(text or "").split())
+        if not clean:
+            return ""
+
+        # Replace punctuation and separators with clearer pauses for TTS.
+        clean = clean.replace("—", ", ").replace("–", ", ").replace("/", " / ")
+        clean = re.sub(r"\s*;\s*", ". ", clean)
+        clean = re.sub(r"\s*:\s*", ", ", clean)
+        clean = re.sub(r"\s*,\s*", ", ", clean)
+        clean = re.sub(r"\s*!\s*", "! ", clean)
+        clean = re.sub(r"\s*\?\s*", "? ", clean)
+        clean = re.sub(r"\s*\.\s*\.\s*\.\s*", "... ", clean)
+        clean = re.sub(r"(?<!\.)\.(?!\.)\s*([A-Za-zÀ-ÿ0-9])", r". \1", clean)
+        clean = re.sub(r"\s+", " ", clean).strip()
+        return clean
+
+    @classmethod
+    def _compose_spoken_text(cls, scene: dict) -> str:
         parts = []
         voiceover = str(scene.get("voiceover", "")).strip()
         text = str(scene.get("text", "")).strip()
@@ -36,11 +57,12 @@ class AudioEngine:
         if dialogue and dialogue not in main_line:
             parts.append(dialogue)
 
-        return " . ".join(part for part in parts if part).strip()
+        composed = " . ".join(part for part in parts if part).strip()
+        return cls._normalize_tts_text(composed)
 
     def _pace_rate(self, scene: dict) -> str:
         pace = str(scene.get("pace", "medium")).strip().lower()
-        return self._pace_rates.get(pace, "+3%")
+        return self._pace_rates.get(pace, "+4%")
 
     def _generate_silent_audio(self, text: str, output_filename: str):
         output_path = os.path.join(self.output_dir, output_filename)
@@ -64,6 +86,33 @@ class AudioEngine:
             print(f"      ❌ Silent fallback audio failed: {e}")
             raise
 
+    def _normalize_audio_file(self, file_path: str) -> str:
+        """Normalize loudness so narration is more consistent between scenes."""
+        temp_path = f"{file_path}.norm.mp3"
+        try:
+            source = ffmpeg.input(file_path)
+            (
+                ffmpeg.output(
+                    source.audio.filter("loudnorm", I="-16", LRA="11", TP="-1.5"),
+                    temp_path,
+                    acodec="libmp3lame",
+                    audio_bitrate="96k",
+                )
+                .run(overwrite_output=True, quiet=True)
+            )
+            if self.get_audio_duration(temp_path) > 0:
+                os.replace(temp_path, file_path)
+            else:
+                raise ValueError("normalized audio file was empty")
+        except Exception as exc:
+            if os.path.exists(temp_path):
+                try:
+                    os.remove(temp_path)
+                except OSError:
+                    pass
+            print(f"      ⚠️ Audio normalization skipped: {exc}")
+        return file_path
+
     async def generate_audio(self, text, output_filename, rate=None, retries=3):
         output_path = os.path.join(self.output_dir, output_filename)
         temp_output_path = f"{output_path}.part"
@@ -85,11 +134,12 @@ class AudioEngine:
             except OSError:
                 pass
 
-        chosen_rate = rate or "+3%"
+        chosen_rate = rate or "+4%"
+        spoken_text = self._normalize_tts_text(text)
 
         for attempt in range(retries):
             try:
-                communicate = edge_tts.Communicate(text, self.voice, rate=chosen_rate)
+                communicate = edge_tts.Communicate(spoken_text, self.voice, rate=chosen_rate)
                 try:
                     timeout_seconds = float(os.getenv("TTS_REQUEST_TIMEOUT_SECONDS", "90"))
                     if timeout_seconds <= 0:
@@ -105,7 +155,7 @@ class AudioEngine:
                     if self.get_audio_duration(temp_output_path) > 0:
                         os.replace(temp_output_path, output_path)
                         if self.get_audio_duration(output_path) > 0:
-                            return output_path
+                            return self._normalize_audio_file(output_path)
                     raise ValueError("TTS returned an empty or unreadable audio file")
                 finally:
                     if os.path.exists(temp_output_path):
@@ -120,7 +170,7 @@ class AudioEngine:
                     await asyncio.sleep(2)
                 else:
                     print("      ⚠️ Falling back to silent audio.")
-                    fallback_path = self._generate_silent_audio(text, output_filename)
+                    fallback_path = self._generate_silent_audio(spoken_text, output_filename)
                     if self.get_audio_duration(fallback_path) <= 0:
                         raise RuntimeError("Silent fallback audio failed integrity validation")
                     return fallback_path
